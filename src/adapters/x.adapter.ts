@@ -251,7 +251,11 @@ export class XAdapter extends BaseAdapter {
           excerptAfterHtml = sanitizeHtmlForCard(afterTemp.innerHTML);
         }
       } else {
-        const tweetTextEl = tweet.querySelector<HTMLElement>('div[data-testid="tweetText"]');
+        // When the outer post has media but no text, the first tweetText
+        // belongs to the quote. Render it only inside its native frame.
+        const quoteData = this.extractQuoteTweet(tweet);
+        const tweetTextEl = Array.from(tweet.querySelectorAll<HTMLElement>('div[data-testid="tweetText"]'))
+          .find(el => !quoteData?.element.contains(el));
         if (tweetTextEl) {
           const clone = tweetTextEl.cloneNode(true) as HTMLElement;
           const links = clone.querySelectorAll<HTMLAnchorElement>('a');
@@ -306,7 +310,6 @@ export class XAdapter extends BaseAdapter {
         }
 
         // 检查是否存在转发/引用原帖 (Quote Tweet)
-        const quoteData = this.extractQuoteTweet(tweet);
         if (quoteData) {
           content += quoteData.text;
           quoteHtml = quoteData.html;
@@ -432,27 +435,30 @@ export class XAdapter extends BaseAdapter {
     const avatarCol = avatar?.parentElement;
     if (!avatarCol || !avatar) return false;
 
-    const lineCandidates = avatarCol.querySelectorAll<HTMLElement>('div, span');
+    // X can put the upper segment in a separate row above the avatar column.
+    // Outside the column require a measured line aligned with this avatar.
+    const avatarRect = avatar.getBoundingClientRect();
+    const lineCandidates = tweet.querySelectorAll<HTMLElement>('div, span');
     for (const el of lineCandidates) {
-      if (el.querySelector('img')) continue;
-      const style = typeof window !== 'undefined' && window.getComputedStyle ? window.getComputedStyle(el) : null;
-      if (!style) continue;
-      const width = parseFloat(style.width);
-      const height = parseFloat(style.height);
-      const bg = style.backgroundColor;
-      if (width >= 1 && width <= 6 && height >= 6 && bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)') {
-        const lineRect = el.getBoundingClientRect();
-        const avatarRect = avatar.getBoundingClientRect();
-        if (lineRect.height > 0 && avatarRect.height > 0) {
-          if (position === 'top' && lineRect.bottom <= avatarRect.top + 1) return true;
-          if (position === 'bottom' && lineRect.top >= avatarRect.bottom - 1) return true;
-        } else {
-          // DOM-order fallback for unlaid-out/detached nodes.
-          const order = el.compareDocumentPosition(avatar);
-          if (position === 'top' && (order & Node.DOCUMENT_POSITION_FOLLOWING)) return true;
-          if (position === 'bottom' && (order & Node.DOCUMENT_POSITION_PRECEDING)) return true;
-        }
+      const inColumn = avatarCol.contains(el);
+      if (!inColumn && (!avatarRect.height || el.hasChildNodes())) continue;
+      if (avatar.contains(el) || el.contains(avatar) || el.closest('[data-testid="tweetText"], [data-testid="quoteTweet"], div[role="link"], [role="group"]')) continue;
+      const lineRect = el.getBoundingClientRect();
+      if (avatarRect.height) {
+        if (lineRect.width < 1 || lineRect.width > 6 || lineRect.height < 6) continue;
+        const centerOffset = lineRect.left + lineRect.width / 2 - (avatarRect.left + avatarRect.width / 2);
+        const gap = position === 'top' ? avatarRect.top - lineRect.bottom : lineRect.top - avatarRect.bottom;
+        if (Math.abs(centerOffset) > 3 || gap < -1 || gap > 12) continue;
+      } else {
+        // Only use DOM order inside the avatar column when layout is unavailable.
+        const style = window.getComputedStyle(el);
+        const width = parseFloat(style.width);
+        if (!(width >= 1 && width <= 6 && parseFloat(style.height) >= 6)) continue;
+        const order = el.compareDocumentPosition(avatar);
+        if (!(order & (position === 'top' ? Node.DOCUMENT_POSITION_FOLLOWING : Node.DOCUMENT_POSITION_PRECEDING))) continue;
       }
+      const bg = window.getComputedStyle(el).backgroundColor;
+      if (bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)') return true;
     }
     return false;
   }
@@ -461,12 +467,10 @@ export class XAdapter extends BaseAdapter {
    * 检查两个推文是否处于同一个 DOM Conversation 容器 / cellInnerDiv 内
    */
   isSameConversationContainer(tweetA: HTMLElement, tweetB: HTMLElement): boolean {
-    const cellA = tweetA.closest('div[data-testid="cellInnerDiv"], [data-testid="conversationthread"]');
-    const cellB = tweetB.closest('div[data-testid="cellInnerDiv"], [data-testid="conversationthread"]');
-    if (cellA && cellB && cellA === cellB) {
-      return true;
-    }
-    return false;
+    return ['[data-testid="conversationthread"]', '[data-testid="cellInnerDiv"]'].some(selector => {
+      const container = tweetA.closest(selector);
+      return container && container === tweetB.closest(selector);
+    });
   }
 
   /**
@@ -539,27 +543,23 @@ export class XAdapter extends BaseAdapter {
       const currentTweetId = this.extractTweetId(tweet);
       const focalTweetId = this.getFocalTweetId();
 
-      // 只关联详情页已加载的主帖；首页/搜索结果不能按 DOM 顺序猜测关系。
-      if (!focalTweetId || !currentTweetId) {
-        return undefined;
-      }
+      if (!currentTweetId) return undefined;
 
-      this.rememberFocalPost(Array.from(document.querySelectorAll<HTMLElement>('article[data-testid="tweet"]')));
-      // 过滤掉所有广告推文
-      const allTweets = Array.from(document.querySelectorAll<HTMLElement>('article[data-testid="tweet"]'))
-        .filter((t) => !this.isPromotedTweet(t));
+      const tweets = Array.from(document.querySelectorAll<HTMLElement>('article[data-testid="tweet"]'))
+        .filter(t => !t.parentElement?.closest('article[data-testid="tweet"]'));
+      this.rememberFocalPost(tweets);
 
-      const currentIndex = allTweets.indexOf(tweet);
-      if (currentIndex < 0) return undefined;
-
-      // The focal URL may itself be a reply. X renders its loaded ancestors
-      // above it; require a conversation container or connectors at BOTH ends,
-      // rather than interpreting any earlier tweet/mention as its parent.
-      if (currentTweetId === focalTweetId) {
+      // The timeline has no focal ID. As with a direct reply URL, walk only
+      // explicitly connected posts. Ads and timeline boundaries break a chain.
+      if (!focalTweetId || currentTweetId === focalTweetId) {
+        const scope = '[role="feed"], [role="region"], [role="dialog"], [data-testid="primaryColumn"]';
+        const timeline = tweet.closest(scope);
         const ancestors: HTMLElement[] = [];
         let child = tweet;
-        for (let i = currentIndex - 1; i >= 0; i--) {
-          const candidate = allTweets[i]!;
+        for (let i = tweets.indexOf(tweet) - 1; i >= 0; i--) {
+          const candidate = tweets[i]!;
+          if (candidate.closest(scope) !== timeline || this.isPromotedTweet(candidate)
+            || this.extractTweetId(candidate) === currentTweetId) break;
           const connected = this.isSameConversationContainer(child, candidate) || (
             this.hasThreadConnector(child, 'top') && this.hasThreadConnector(candidate, 'bottom')
           );
@@ -577,10 +577,10 @@ export class XAdapter extends BaseAdapter {
       }
 
       // 2. 精准定位真实主帖 (Root Tweet)：在 DOM 列表中查找匹配 focalTweetId 的推文
-      let rootTweet: HTMLElement | null = null;
-      if (focalTweetId) {
-        rootTweet = allTweets.find((t) => this.extractTweetId(t) === focalTweetId) || null;
-      }
+      const allTweets = tweets.filter(t => !this.isPromotedTweet(t));
+      const currentIndex = allTweets.indexOf(tweet);
+      if (currentIndex < 0) return undefined;
+      const rootTweet = allTweets.find(t => this.extractTweetId(t) === focalTweetId);
 
       // 主帖必须已加载且位于当前评论之前，不能引用自己或后续推荐。
       if (rootTweet && allTweets.indexOf(rootTweet) >= currentIndex) {

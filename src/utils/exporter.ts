@@ -1,10 +1,104 @@
 import { domToCanvas } from 'modern-screenshot';
+import { BUILTIN_THEMES } from '@/types/theme';
 import { prepareOriginalMedia } from './media-fit';
 
 export interface ExportOptions {
   scale?: number;
   quality?: number;
   cardRadius?: number;
+}
+
+const safariCardShadows: Record<string, string> = {
+  'raycast-dark': '#0006',
+  'liquid-glass': '#415a7929',
+  'craft-editorial': '#6e57332b',
+};
+const CONTINUOUS_CORNER = 1.5;
+
+function continuousCornerPoints(width: number, height: number, radius: number, curvature: number): [number, number][] {
+  const r = Math.min(radius, width / 2, height / 2);
+  const power = 2 / (2 ** curvature);
+  const steps = Math.max(64, Math.ceil(r * 2));
+  const points: [number, number][] = [[r, 0]];
+  for (let corner = 0; corner < 4; corner++) {
+    for (let step = 0; step <= steps; step++) {
+      const angle = step / steps * Math.PI / 2;
+      const sin = r * Math.sin(angle) ** power;
+      const cos = r * Math.cos(angle) ** power;
+      const corners: [number, number][] = [
+        [width - r + sin, r - cos],
+        [width - r + cos, height - r + sin],
+        [r - sin, height - r + cos],
+        [r - cos, r - sin],
+      ];
+      points.push(corners[corner]);
+    }
+  }
+  return points;
+}
+
+function applySafariCardContour(card: HTMLElement, source: HTMLElement, theme: string): string {
+  const { width, height } = source.getBoundingClientRect();
+  const style = getComputedStyle(source);
+  const cornerScale = Number(style.getPropertyValue('--qs-corner-scale')) || 1;
+  const radius = parseFloat(style.borderTopLeftRadius) / cornerScale * 1.35;
+  const points = continuousCornerPoints(width, height, radius, CONTINUOUS_CORNER);
+  const coordinates = points.map(([x, y]) => `${x.toFixed(3)} ${y.toFixed(3)}`);
+  const contour = `M ${coordinates[0]} L ${coordinates.slice(1).join(' ')} Z`;
+  const clip = `path('${contour}')`;
+
+  card.style.clipPath = clip;
+  card.style.borderRadius = '0';
+  card.style.borderColor = 'transparent';
+  card.style.boxShadow = 'none';
+  card.style.overflow = 'visible';
+  // An SVG stroke follows the same path as the clip, including the glass glints.
+  const borderWidth = parseFloat(style.borderTopWidth) || 0;
+  const isGlass = theme === 'liquid-glass';
+  const isObsidian = theme === 'raycast-dark';
+  if (isGlass || isObsidian) {
+    card.classList.add('qs-safari-contour');
+    const overrides = document.createElement('style');
+    overrides.textContent = isGlass
+      ? '.qs-safari-contour::before, .qs-safari-contour::after { content: none !important; }'
+      : '.qs-safari-contour::after { content: none !important; }';
+    card.append(overrides);
+  }
+  if (isObsidian) {
+    // WebKit shifts the pseudo-element's box shadow during SVG rasterization.
+    const reflection = document.createElement('div');
+    Object.assign(reflection.style, {
+      position: 'absolute',
+      left: '0',
+      right: '0',
+      bottom: '0',
+      height: '22px',
+      pointerEvents: 'none',
+      background: [
+        'linear-gradient(90deg, transparent 12%, #a93c12b8 28%, #ff8a3ec7 50%, #a93c12b8 72%, transparent 88%) bottom / 100% 1px no-repeat',
+        'radial-gradient(ellipse 44% 100% at 50% 100%, #ff632e24, transparent)',
+      ].join(', '),
+    });
+    card.append(reflection);
+  }
+
+  const rim = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  rim.setAttribute('width', String(width));
+  rim.setAttribute('height', String(height));
+  rim.style.cssText = `position:absolute; top:${-borderWidth}px; left:${-borderWidth}px; pointer-events:none;`;
+  const color = isGlass ? 'url(#qs-safari-glass-rim)' : style.borderTopColor;
+  rim.innerHTML = (isGlass
+    ? `<defs><linearGradient id="qs-safari-glass-rim" x2="1" y2="1">
+        <stop stop-color="#e0f9ff" stop-opacity=".82"/>
+        <stop offset=".35" stop-color="white" stop-opacity=".48"/>
+        <stop offset=".55" stop-color="white" stop-opacity=".12"/>
+        <stop offset=".78" stop-color="#cec1e8" stop-opacity=".50"/>
+        <stop offset="1" stop-color="#faf4ff" stop-opacity=".85"/>
+      </linearGradient></defs>
+      <path d="${contour}" fill="none" stroke="${color}" stroke-width="6" opacity=".18"/>`
+    : '') + `<path d="${contour}" fill="none" stroke="${color}" stroke-width="${isGlass ? 2 : 2 * borderWidth}"/>`;
+  card.append(rim);
+  return clip;
 }
 
 /**
@@ -237,26 +331,9 @@ export function applyCanvasBorderRadius(canvas: HTMLCanvasElement, radius: numbe
   if (Number.isFinite(curvature) && curvature > 1 && curvature <= 2) {
     // Follow the CSS superellipse, including its flat tangent at each edge.
     // Subpixel sampling keeps the clipping path smooth at Retina resolution.
-    const w = canvas.width;
-    const h = canvas.height;
-    const r = Math.min(radius, w / 2, h / 2);
-    const power = 2 / (2 ** curvature);
-    const steps = Math.max(64, Math.ceil(r * 2));
-    ctx.moveTo(r, 0);
-    for (let corner = 0; corner < 4; corner++) {
-      for (let step = 0; step <= steps; step++) {
-        const angle = step / steps * Math.PI / 2;
-        const sin = r * Math.sin(angle) ** power;
-        const cos = r * Math.cos(angle) ** power;
-        const point = [
-          [w - r + sin, r - cos],
-          [w - r + cos, h - r + sin],
-          [r - sin, h - r + cos],
-          [r - cos, r - sin],
-        ][corner];
-        ctx.lineTo(point[0], point[1]);
-      }
-    }
+    const [start, ...points] = continuousCornerPoints(canvas.width, canvas.height, radius, curvature);
+    ctx.moveTo(...start);
+    for (const point of points) ctx.lineTo(...point);
     ctx.closePath();
   } else if (typeof ctx.roundRect === 'function') {
     ctx.roundRect(0, 0, canvas.width, canvas.height, radius);
@@ -280,6 +357,24 @@ export function applyCanvasBorderRadius(canvas: HTMLCanvasElement, radius: numbe
   return clippedCanvas;
 }
 
+function fillOuterFrameEdges(canvas: HTMLCanvasElement, scale: number): void {
+  const { width, height } = canvas;
+  const edge = Math.max(2, Math.ceil(scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx || width <= edge * 2 || height <= edge * 2) return;
+
+  // SVG rasterization can leave a subpixel gap around a square, opaque frame.
+  // Extend the nearby gradient underneath the existing pixels at each edge.
+  ctx.save();
+  ctx.globalCompositeOperation = 'destination-over';
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(canvas, edge, 0, 1, height, 0, 0, edge, height);
+  ctx.drawImage(canvas, width - edge - 1, 0, 1, height, width - edge, 0, edge, height);
+  ctx.drawImage(canvas, 0, edge, width, 1, 0, 0, width, edge);
+  ctx.drawImage(canvas, 0, height - edge - 1, width, 1, 0, height - edge, width, edge);
+  ctx.restore();
+}
+
 /**
  * 将指定 DOM 节点渲染为裁剪了透明圆角的 Canvas
  */
@@ -291,6 +386,9 @@ export async function renderCardToCanvas(element: HTMLElement, options: ExportOp
 
   // 判断是否开启了外层背景边距 (外层 100% 直角输出)
   const isOuterPadding = target.classList?.contains('has-outer-padding');
+  const safariShadow = import.meta.env.SAFARI
+    ? safariCardShadows[target.dataset.theme || '']
+    : undefined;
 
   let radius = 0;
   let cornerShape = 'round';
@@ -317,9 +415,38 @@ export async function renderCardToCanvas(element: HTMLElement, options: ExportOp
     features: {
       removeControlCharacter: true,
     },
+    onCloneNode: safariShadow ? (cloned) => {
+      // WebKit paints the outer box shadows off to the right inside foreignObject.
+      const card = (cloned as HTMLElement).querySelector<HTMLElement>(':scope > .qs-card');
+      const source = target.querySelector<HTMLElement>(':scope > .qs-card');
+      if (!card || !source) return;
+      const clip = applySafariCardContour(card, source, target.dataset.theme || '');
+      if (!isOuterPadding) return;
+
+      const shadow = document.createElement('div');
+      Object.assign(shadow.style, {
+        position: 'absolute',
+        inset: getComputedStyle(target).padding,
+        transform: 'translateY(8px)',
+        filter: 'blur(10px)',
+      });
+      const silhouette = document.createElement('div');
+      Object.assign(silhouette.style, {
+        position: 'absolute',
+        inset: '0',
+        background: safariShadow,
+        clipPath: clip,
+      });
+      shadow.append(silhouette);
+      card.before(shadow);
+    } : undefined,
   });
 
-  return isOuterPadding ? rawCanvas : applyCanvasBorderRadius(rawCanvas, radius * scale, cornerShape);
+  if (isOuterPadding) {
+    if (Object.hasOwn(BUILTIN_THEMES, target.dataset.theme || '')) fillOuterFrameEdges(rawCanvas, scale);
+    return rawCanvas;
+  }
+  return safariShadow ? rawCanvas : applyCanvasBorderRadius(rawCanvas, radius * scale, cornerShape);
 }
 
 /**
@@ -329,34 +456,6 @@ export async function captureCardAsPng(element: HTMLElement, options: ExportOpti
   const { quality = 0.98 } = options;
   const canvas = await renderCardToCanvas(element, options);
   return canvas.toDataURL('image/png', quality);
-}
-
-/**
- * 将指定 DOM 节点导出并复制到系统剪切板
- */
-export async function copyCardToClipboard(element: HTMLElement, options: ExportOptions = {}): Promise<boolean> {
-  const { quality = 0.98 } = options;
-  const canvas = await renderCardToCanvas(element, options);
-
-  const blob = await new Promise<Blob | null>((resolve) => {
-    canvas.toBlob((b) => resolve(b), 'image/png', quality);
-  });
-
-  if (!blob) {
-    throw new Error('渲染图片 Blob 失败');
-  }
-
-  if (!navigator.clipboard || !navigator.clipboard.write) {
-    throw new Error('当前浏览器上下文不支持剪切板写入 API');
-  }
-
-  await navigator.clipboard.write([
-    new ClipboardItem({
-      'image/png': blob,
-    }),
-  ]);
-
-  return true;
 }
 
 /**

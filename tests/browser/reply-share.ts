@@ -2,7 +2,7 @@ import { createApp, nextTick } from 'vue';
 import App from '@/entrypoints/content/App.vue';
 import { XAdapter } from '@/adapters/x.adapter';
 import type { PostData } from '@/types/post';
-import { quotedRootFixture, QUOTED_ROOT_COMMENT } from '../fixtures/x-quoted-root.fixture';
+import { quotedRootFixture, QUOTED_ROOT_COMMENT, SAM_REPLY_PATH, TIMELINE_PARENT, TIMELINE_REPLY } from '../fixtures/x-quoted-root.fixture';
 import '@/assets/style.css';
 
 // Only browser boundaries are faked: saved preferences, clipboard destination,
@@ -46,6 +46,9 @@ const parent = `<article data-testid="tweet" id="intermediate">
   <div data-testid="tweetText">Intermediate reply</div>
   <a href="/parent/status/2119765663921459000"><time datetime="2026-11-09T12:00:00Z">Earlier</time></a><div role="group"></div></article>`;
 const cases = [
+  { name: 'timeline-connected-quote', html: () => TIMELINE_PARENT + TIMELINE_REPLY, root: true, url: '/home', target: '#timeline-reply' },
+  { name: 'direct-reply-connected-quote', html: () => TIMELINE_PARENT + TIMELINE_REPLY, root: true, url: SAM_REPLY_PATH, target: '#timeline-reply' },
+  { name: 'timeline-misaligned-line', html: () => TIMELINE_PARENT + TIMELINE_REPLY.replace('margin-left:19px', 'margin-left:70px'), root: false, url: '/home', target: '#timeline-reply' },
   { name: 'ordinary-root', html: () => plainRoot() + QUOTED_ROOT_COMMENT, root: true },
   { name: 'quoted-root-unlinked-time', html: () => quotedRootFixture() + QUOTED_ROOT_COMMENT, root: true, quote: true },
   { name: 'quoted-root-linked-time', html: () => quotedRootFixture(true) + QUOTED_ROOT_COMMENT, root: true, quote: true },
@@ -90,18 +93,72 @@ async function scenario(test: typeof cases[number]) {
     assert(!!card.querySelector('.qs-reply-quote') === test.root, 'root missing or wrongly added in card');
     const footer = card.querySelector('.qs-footer-url');
     if (!test.target) assert(footer?.getAttribute('title') === commentUrl, 'footer no longer points to the comment');
-    if (test.root) {
+    const threaded = test.root && (test.quote || test.target === '#timeline-reply');
+    assert(card.querySelectorAll('.qs-thread-row').length === (threaded ? 2 : 0), 'wrong conversation layout');
+    if (threaded) {
+      const [root, reply] = card.querySelectorAll('.qs-thread-row');
+      assert(root.matches('.qs-reply-quote') && reply.matches('.qs-thread-reply'), 'reply must follow the root');
+      assert(!card.querySelector('.quick-share-quote-tweet .quick-share-quote-tweet'), 'nested quote frames');
+      const avatars = Array.from(card.querySelectorAll('.qs-thread-row > .qs-reply-quote-header > .quick-share-quote-avatar'), el => el.getBoundingClientRect());
+      const line = root.querySelector('.qs-thread-line')!.getBoundingClientRect();
+      assert(avatars.length === 2 && line.height > 0 && line.top > avatars[0].bottom && line.bottom < avatars[1].top, 'connector overlaps an avatar');
+      assert(avatars.every(r => Math.abs((r.left + r.right - line.left - line.right) / 2) < 1), 'connector off center');
+    }
+    if (test.target === '#timeline-reply') {
+      assert(footer?.getAttribute('title') === 'https://x.com' + SAM_REPLY_PATH, 'footer lost Sam’s reply URL');
+      assert(card.textContent?.includes('ok') && card.textContent.includes('好的'), 'reply or translation missing');
+      if (test.root) {
+        const root = card.querySelector('.qs-reply-quote')!;
+        assert(root.querySelector('.quick-share-quote-name')?.textContent === 'Dhruv Saroha', 'wrong outer author');
+        assert(root.querySelector(':scope > .quick-share-quote-text')?.textContent?.includes('Astra 6.4'), 'missing outer post');
+        assert(root.querySelector('.qs-reply-native-quote')?.textContent?.includes('urgent moment'), 'missing nested quote');
+      }
+    } else if (test.root) {
       assert(card.querySelector('.qs-reply-quote > .quick-share-quote-text')?.textContent?.includes('只要你的脸皮够'), 'root text missing');
       assert(card.querySelector('.qs-reply-quote time')?.getAttribute('datetime') === '2026-11-09T09:44:51.000Z', 'root borrowed quote timestamp');
-      assert(card.querySelector('.qs-media-gallery')!.compareDocumentPosition(card.querySelector('.qs-reply-quote')!) & Node.DOCUMENT_POSITION_FOLLOWING, 'root was placed above comment attachment');
-      if (test.quote) assert(card.querySelector('.qs-reply-native-quote')?.textContent?.includes('Thanks 😉'), 'root native quote missing');
+      if (test.quote) {
+        assert(card.querySelector('.qs-reply-native-quote')?.textContent?.includes('Thanks 😉'), 'root native quote missing');
+        assert(card.querySelector('.qs-thread-reply > .quick-share-quote-media-grid img'), 'reply lost its attachment');
+        if (test.name === 'comment-also-has-quote') assert(card.querySelector('.qs-thread-reply .qs-native-quote')?.textContent?.includes('Comment native quote'), 'reply lost its own quote');
+      } else {
+        assert(card.querySelector('.qs-media-gallery')!.compareDocumentPosition(card.querySelector('.qs-reply-quote')!) & Node.DOCUMENT_POSITION_FOLLOWING, 'root was placed above comment attachment');
+      }
     }
     await until(() => clipboard.length === 1 && appHost.querySelector('.preview-panel')?.getAttribute('aria-busy') === 'false', 'real preview PNG / automatic copy did not finish');
     const preview = appHost.querySelector<HTMLImageElement>('.preview-image img')!;
     await preview.decode();
+    if (import.meta.env.SAFARI && CSS.supports('clip-path: shape(from 0 0, line to 100% 0, line to 100% 100%, close)')) {
+      const surface = appHost.querySelector<HTMLElement>('.editor-surface')!;
+      const dialog = appHost.querySelector<HTMLElement>('[role="dialog"]')!;
+      assert(getComputedStyle(surface).clipPath.startsWith('shape('), 'Safari dialog surface lost its continuous outline');
+      assert(getComputedStyle(dialog).boxShadow !== 'none', 'Safari dialog lost its outer shadow');
+      const rect = surface.getBoundingClientRect();
+      assert(!surface.contains(document.elementFromPoint(rect.left + 3, rect.top + 3)), 'Safari preview extends beyond the clipped corner');
+    }
     const automatic = await createImageBitmap(clipboard[0]);
     assert(automatic.width === 1485 && automatic.height > 400, 'invalid Retina PNG');
     assert(preview.naturalWidth === automatic.width && preview.naturalHeight === automatic.height, 'preview differs from copied PNG');
+    if (import.meta.env.SAFARI && theme === 'raycast-dark') {
+      const strip = document.createElement('canvas');
+      strip.width = Math.floor(automatic.width * 0.37);
+      strip.height = 22;
+      const ctx = strip.getContext('2d')!;
+      // The 36 CSS-pixel frame stays outside the bottom reflection.
+      ctx.drawImage(automatic, Math.floor(automatic.width / 2), automatic.height - 90 - strip.height,
+        strip.width, strip.height, 0, 0, strip.width, strip.height);
+      const pixels = ctx.getImageData(0, 0, strip.width, strip.height).data;
+      let warmEdge = false;
+      let strongestStep = 0;
+      for (let row = 0; row < strip.height; row++) {
+        const start = row * strip.width * 4;
+        if (pixels[start] > 100 && pixels[start] > pixels[start + 1] * 1.4) warmEdge = true;
+        for (let x = 4; x < strip.width * 4; x += 4) {
+          strongestStep = Math.max(strongestStep, Math.abs(pixels[start + x] - pixels[start + x - 4]));
+        }
+      }
+      assert(warmEdge, 'Safari Obsidian export lost its warm bottom reflection');
+      assert(strongestStep < 18, 'Safari Obsidian export has a hard edge in its bottom reflection');
+    }
     automatic.close();
     const before = clipboard.length;
     appHost.querySelector<HTMLButtonElement>('.export-actions .secondary-button')!.click();
@@ -109,7 +166,8 @@ async function scenario(test: typeof cases[number]) {
     const manual = await createImageBitmap(clipboard[before]);
     assert(manual.width === preview.naturalWidth && manual.height === preview.naturalHeight, 'manual copy differs from preview');
     manual.close();
-    await fetch(`/__media_results/${theme}-${test.name}.png`, { method: 'POST', body: clipboard[before] });
+    const saved = await fetch(`/__media_results/${theme}-${test.name}.png`, { method: 'POST', body: clipboard[before] });
+    assert(saved.ok, 'invalid or missing manual-copy PNG');
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     await nextTick();
     assert(!appHost.querySelector('[role="dialog"]'), 'Escape did not close the real modal');

@@ -199,6 +199,17 @@ function verify(host: HTMLElement, media: any[], context: string, label: string)
 }
 async function save(host: HTMLElement, name: string) {
   const c = await renderCardToCanvas(host, { scale: 2.5 });
+  const ctx = c.getContext('2d')!;
+  const { width, height } = c;
+  const edges = [
+    ctx.getImageData(0, 0, 1, height),
+    ctx.getImageData(width - 1, 0, 1, height),
+    ctx.getImageData(0, 0, width, 1),
+    ctx.getImageData(0, height - 1, width, 1),
+  ];
+  assert(edges.every(({ data }) => data.every((value, index) => index % 4 !== 3 || value === 255)),
+    name + ': transparent pixels along the outer frame');
+
   for (const grid of host.querySelectorAll('.qs-media-gallery, .quick-share-quote-media-grid')) {
     assert(grid.classList.contains('qs-media-original'), name+': original layout missing');
     for (const image of grid.querySelectorAll('img')) {
@@ -207,24 +218,48 @@ async function save(host: HTMLElement, name: string) {
     }
   }
 
-  const blob = await new Promise<Blob>((resolve) => c.toBlob((v) => resolve(v!)));
-  await fetch('/__media_results/' + name + '.png', { method: 'POST', body: blob });
+  const blob = await new Promise<Blob | null>(resolve => c.toBlob(resolve));
+  if (!blob?.size) throw new Error(name + ': empty PNG export');
+  const saved = await fetch('/__media_results/' + name + '.png', { method: 'POST', body: blob });
+  assert(saved.ok, name + ': PNG could not be saved');
   const outer = host.querySelector('.qs-card-wrapper')!.getBoundingClientRect();
   const card = host.querySelector('.qs-card')!.getBoundingClientRect();
   const insets = [card.left - outer.left, outer.right - card.right, card.top - outer.top, outer.bottom - card.bottom];
   assert(insets.every(inset => near(inset, insets[0])), name + ': unequal outer margins');
-  const header = host.querySelector('.qs-card-header')!.getBoundingClientRect();
-  const content = (host.querySelector('.qs-card-content') || host.querySelector('.qs-media-gallery'))!.getBoundingClientRect();
-  assert(near(content.top - header.bottom, 12), name + ': extra header-to-content gap');
+  const thread = host.querySelector('.qs-thread-row');
+  if (thread) {
+    const quote = thread.querySelector('.quick-share-quote-tweet')!.getBoundingClientRect();
+    const reply = host.querySelector('.qs-thread-reply')!.getBoundingClientRect();
+    assert(near(reply.top - quote.bottom, 22), name + ': incorrect conversation gap');
+  } else {
+    const header = host.querySelector('.qs-card-header')!.getBoundingClientRect();
+    const content = (host.querySelector('.qs-card-content') || host.querySelector('.qs-media-gallery'))!.getBoundingClientRect();
+    assert(near(content.top - header.bottom, 12), name + ': extra header-to-content gap');
+  }
   const footer = host.querySelector('.qs-card-footer')!;
   const previous = footer.previousElementSibling!;
   const lastBlock = previous.matches('.qs-native-quote') ? previous.querySelector('.quick-share-quote-tweet')! : previous;
-  assert(near(footer.getBoundingClientRect().top - lastBlock.getBoundingClientRect().bottom, 12), name + ': extra footer gap');
+  assert(near(footer.getBoundingClientRect().top - lastBlock.getBoundingClientRect().bottom, thread ? 16 : 12), name + ': extra footer gap');
   assert(Math.abs(c.width - outer.width * 2.5) <= 1, name + ': export lost Retina scale');
   report.exports++;
-  return c;
+  // Release each Retina bitmap before rendering the next fixture in WebKit.
+  c.width = c.height = 0;
 }
 async function run() {
+  if (import.meta.env.SAFARI) {
+    const { host, close } = await render({ ...base, platform: 'web' }, 'liquid-glass');
+    try {
+      host.querySelector('.qs-card-wrapper')!.classList.remove('has-outer-padding');
+      const card = host.querySelector<HTMLElement>('.qs-card')!;
+      card.style.background = '#fff';
+      const canvas = await renderCardToCanvas(host, { scale: 2.5 });
+      const ctx = canvas.getContext('2d')!;
+      const alpha = (x: number, y: number) => ctx.getImageData(x, y, 1, 1).data[3];
+      // The continuous transition is still curved at 26px from the corner.
+      assert(alpha(65, 0) < 128, 'Safari PNG reverted to a circular corner');
+      assert(alpha(100, 0) > 240, 'Safari PNG clipped the straight edge');
+    } finally { close(); }
+  }
   for (const theme of themes) {
     const source = document.createElement('div');
     source.innerHTML = articleTweet('/tests/fixtures/article-cover.svg'); document.body.appendChild(source);
@@ -264,9 +299,9 @@ async function run() {
       assert(root?.textContent?.includes('只要你的脸皮够') === true, 'root body missing');
       assert(root.querySelector('.qs-reply-native-quote')?.textContent?.includes('Thanks 😉') === true, 'root native quote missing');
       await save(host, `${theme}-comment-quoted-root`);
-      const photo = host.querySelector('.qs-media-gallery')!.getBoundingClientRect();
+      const photo = host.querySelector('.qs-thread-reply > .quick-share-quote-media-grid')!.getBoundingClientRect();
       const bounds = root.getBoundingClientRect();
-      assert(bounds.top >= photo.bottom, 'root must follow comment attachments');
+      assert(bounds.bottom <= photo.top, 'conversation root must precede comment attachments');
       assert(bounds.width > 0 && bounds.right <= host.querySelector('.qs-card')!.getBoundingClientRect().right, 'root quote overflows card');
       report.layouts++;
     } finally { close(); }

@@ -38,6 +38,13 @@ const quotedPost = computed(() => {
   );
   return candidate && candidate.id !== props.post.id ? candidate : undefined;
 });
+// A root with its own X quote needs two peer rows, not a quote inside a quote.
+const isXThread = computed(() => props.post.platform === 'x' && !!quotedPost.value?.quoteHtml);
+const contextRows = computed(() => {
+  const root = quotedPost.value;
+  if (!root) return [];
+  return isXThread.value ? [root, props.post] : [root];
+});
 const excerptBefore = computed(() => excerpt.value.before);
 const excerptAfter = computed(() => excerpt.value.after);
 
@@ -227,7 +234,7 @@ watch(() => props.post.article?.coverUrl, () => { articleCoverFailed.value = fal
   <div
     class="qs-card-wrapper"
     :data-theme="currentTheme.id"
-    :class="{ 'has-outer-padding': options.showOuterPadding, 'qs-wechat-article': isWechatArticle, 'has-reply-quote': !!quotedPost, 'has-native-quote': !!post.quoteHtml }"
+    :class="{ 'has-outer-padding': options.showOuterPadding, 'qs-wechat-article': isWechatArticle, 'has-reply-quote': !!quotedPost && !isXThread, 'has-native-quote': !!post.quoteHtml }"
     :style="themeCssVars"
   >
     <!-- 环境空间弥散光核层 (Ambient Glows) -->
@@ -260,7 +267,7 @@ watch(() => props.post.article?.coverUrl, () => { articleCoverFailed.value = fal
         :style="{ background: currentTheme.card.borderHighlight }"
       />
 
-      <!-- Header: 作者或文章标题；Thread 模式使用下方专属连线 Header -->
+      <template v-if="!isXThread">
       <div class="qs-card-header" :class="{ 'qs-title-header': titleOnlyHeader }">
         <div v-if="titleOnlyHeader" class="qs-title-meta">
           <h3 v-if="headerTitle" class="qs-header-title">{{ headerTitle }}</h3>
@@ -461,20 +468,32 @@ watch(() => props.post.article?.coverUrl, () => { articleCoverFailed.value = fal
 
       <div v-if="post.quoteHtml && !post.isExcerpt" class="qs-native-quote" v-html="post.quoteHtml" />
 
-      <div v-if="quotedPost" class="quick-share-quote-tweet qs-reply-quote">
+      </template>
+
+      <div
+        v-for="(entry, index) in contextRows"
+        :key="entry.id"
+        :class="{
+          'qs-reply-quote': index === 0,
+          'quick-share-quote-tweet': !isXThread,
+          'qs-thread-row': isXThread,
+          'qs-thread-reply': index === 1,
+        }"
+      >
+        <span v-if="isXThread && index === 0" class="qs-thread-line" aria-hidden="true" />
         <div class="quick-share-quote-header qs-reply-quote-header">
-          <img v-if="quotedPost.author.avatarUrl" :src="quotedPost.author.avatarUrl" class="quick-share-quote-avatar" alt="avatar" crossorigin="anonymous" />
-          <span v-else class="quick-share-quote-avatar qs-quote-avatar-fallback">{{ quotedPost.author.name.slice(0, 1) }}</span>
-          <span class="quick-share-quote-name">{{ quotedPost.author.name }}</span>
-          <span v-if="quotedPost.author.handle" class="quick-share-quote-handle">{{ quotedPost.author.handle }}</span>
-          <time v-if="formatPostDate(quotedPost.createdAt)" class="quick-share-quote-time" :datetime="quotedPost.createdAt">{{ formatPostDate(quotedPost.createdAt) }}</time>
+          <img v-if="entry.author.avatarUrl" :src="entry.author.avatarUrl" class="quick-share-quote-avatar" alt="avatar" crossorigin="anonymous" />
+          <span v-else class="quick-share-quote-avatar qs-quote-avatar-fallback">{{ entry.author.name.slice(0, 1) }}</span>
+          <span class="quick-share-quote-name">{{ entry.author.name }}</span>
+          <span v-if="entry.author.handle" class="quick-share-quote-handle">{{ entry.author.handle }}</span>
+          <time v-if="formatPostDate(entry.createdAt)" class="quick-share-quote-time" :datetime="entry.createdAt">{{ formatPostDate(entry.createdAt) }}</time>
         </div>
-        <div class="quick-share-quote-text" :style="{ fontSize: `${13.5 * options.fontScale}px` }">
-          <div v-if="quotedPost.contentHtml" class="quick-share-rich-body" v-html="quotedPost.contentHtml" />
-          <p v-else class="qs-plain-content">{{ quotedPost.content }}</p>
+        <div v-if="entry.contentHtml || (!entry.quoteHtml && entry.content)" class="quick-share-quote-text" :style="{ fontSize: `${(isXThread ? 15 : 13.5) * options.fontScale}px` }">
+          <div v-if="entry.contentHtml" class="quick-share-rich-body" v-html="entry.contentHtml" />
+          <p v-else class="qs-plain-content">{{ entry.content }}</p>
         </div>
-        <div v-if="quotedPost.media?.length" class="quick-share-quote-media-grid" :data-qs-media-platform="quotedPost.platform" :class="mediaLayout(quotedPost.media)" :style="mediaGridStyle(quotedPost.media)">
-          <div v-for="(item, index) in quotedPost.media" :key="index" :class="{ 'quick-share-video-container': item.type === 'video', 'qs-video-media-item': item.type === 'video' }">
+        <div v-if="entry.media?.length" class="quick-share-quote-media-grid" :data-qs-media-platform="entry.platform" :class="mediaLayout(entry.media)" :style="mediaGridStyle(entry.media)">
+          <div v-for="(item, index) in entry.media" :key="index" :class="{ 'quick-share-video-container': item.type === 'video', 'qs-video-media-item': item.type === 'video' }">
             <img :src="item.posterUrl || item.url" :data-qs-display-ratio="item.displayAspectRatio" class="quick-share-quote-img" alt="media" crossorigin="anonymous" />
             <template v-if="item.type === 'video'">
               <div class="qs-video-play-badge"><svg viewBox="0 0 24 24" fill="currentColor" class="w-6 h-6 ml-0.5"><path d="M8 5v14l11-7z" /></svg></div>
@@ -482,7 +501,7 @@ watch(() => props.post.article?.coverUrl, () => { articleCoverFailed.value = fal
             </template>
           </div>
         </div>
-        <div v-if="quotedPost.quoteHtml" class="qs-reply-native-quote" v-html="quotedPost.quoteHtml" />
+        <div v-if="entry.quoteHtml" :class="index === 0 ? 'qs-reply-native-quote' : 'qs-native-quote'" v-html="entry.quoteHtml" />
       </div>
 
       <!-- Footer: 原文链接与站点图标 -->
@@ -617,8 +636,7 @@ watch(() => props.post.article?.coverUrl, () => { articleCoverFailed.value = fal
   mask-image: linear-gradient(115deg, #000, transparent 38%, transparent 62%, #000);
   pointer-events: none;
 }
-.qs-card-wrapper[data-theme='liquid-glass'] :deep(.quick-share-quote-tweet),
-.qs-card-wrapper[data-theme='liquid-glass'] .qs-reply-quote {
+.qs-card-wrapper[data-theme='liquid-glass'] :deep(.quick-share-quote-tweet) {
   background: rgba(255,255,255,.22);
   border-color: rgba(107,133,160,.10);
   box-shadow: inset 0 1px 0 rgba(255,255,255,.28);
@@ -1146,6 +1164,55 @@ watch(() => props.post.article?.coverUrl, () => { articleCoverFailed.value = fal
   margin-top: 18px;
   margin-bottom: 12px;
 }
+/* Keep the avatar rail outside the body so media and native quotes align. */
+.qs-thread-row {
+  --avatar: 36px;
+  position: relative;
+  padding-left: calc(var(--avatar) + 10px);
+  min-height: var(--avatar);
+}
+.qs-thread-row.qs-reply-quote {
+  padding-bottom: 22px;
+  min-height: calc(var(--avatar) + 22px);
+}
+.qs-thread-line {
+  position: absolute;
+  left: calc(var(--avatar) / 2 - 1px);
+  width: 2px;
+  top: calc(var(--avatar) + 4px);
+  bottom: 4px;
+  border-radius: 1px;
+  background: var(--qs-text-secondary);
+  opacity: .32;
+}
+.qs-thread-row > .qs-reply-quote-header {
+  margin-bottom: 0;
+  min-height: 21px;
+  align-items: baseline;
+}
+.qs-thread-row > .qs-reply-quote-header .quick-share-quote-avatar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--avatar);
+  height: var(--avatar);
+  font-size: 15px;
+  font-weight: 600;
+}
+.qs-thread-row > .qs-reply-quote-header .quick-share-quote-name {
+  font-size: 15px;
+}
+.qs-thread-row > .quick-share-quote-text {
+  margin-top: 2px;
+  line-height: 1.55;
+}
+.qs-thread-row :deep(.quick-share-quote-tweet) {
+  margin: 12px 0 0;
+}
+.qs-thread-reply {
+  margin-bottom: 16px;
+}
+
 .qs-reply-quote-header {
   flex-wrap: wrap;
   row-gap: 4px;

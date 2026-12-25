@@ -21,7 +21,6 @@ import ShareCard from '@/components/card/ShareCard.vue';
 import ThemeOrb from '@/components/ThemeOrb.vue';
 import {
   renderCardToCanvas,
-  copyCardToClipboard,
   downloadCardAsPng,
 } from '@/utils/exporter';
 import {
@@ -81,6 +80,7 @@ const trapFocus = (event: KeyboardEvent) => {
 };
 
 const effectivePost = computed(() => props.post);
+const isSafari = import.meta.env.SAFARI;
 
 // 离屏渲染与视口引用
 const offscreenCardRef = ref<HTMLElement | null>(null);
@@ -110,6 +110,7 @@ const options = reactive<CardRenderOptions>({
 
 // 生成的高清预览图片
 const previewDataUrl = ref<string>('');
+let renderedPng: Blob | null = null;
 const imageNaturalWidth = ref<number>(0);
 const imageNaturalHeight = ref<number>(0);
 const isRendering = ref<boolean>(false);
@@ -188,6 +189,7 @@ const previewScale = 2.5;
 const triggerRender = () => {
   if (renderTimer) clearTimeout(renderTimer);
   const revision = ++renderRevision;
+  renderedPng = null;
   if (!effectivePost.value) return;
   isRendering.value = true;
   renderError.value = '';
@@ -210,6 +212,7 @@ const triggerRender = () => {
         if (previewDataUrl.value) URL.revokeObjectURL(previewDataUrl.value);
         imageNaturalWidth.value = canvas.width / previewScale;
         imageNaturalHeight.value = canvas.height / previewScale;
+        renderedPng = blob;
         previewDataUrl.value = url;
         await nextTick();
         resetToFit();
@@ -331,22 +334,19 @@ const handleMouseUp = () => {
   isDragging.value = false;
 };
 
-// 复制 2.5x 高清图片到剪切板
+// Safari requires the clipboard write to start in the click handler.
 const handleCopy = async () => {
-  if (!offscreenCardRef.value) return;
+  if (!renderedPng) return;
+  const opening = openRevision;
   try {
     isCopying.value = true;
-    await copyCardToClipboard(offscreenCardRef.value, {
-      scale: 2.5,
-      quality: 0.98,
-      cardRadius: options.cardRadius,
-    });
-    if (props.visible) showCopyNotice(true);
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': renderedPng })]);
+    if (opening === openRevision && props.visible) showCopyNotice(true);
   } catch (err) {
     console.error('[QuickShare] 复制失败:', err);
-    alert('复制图片到剪切板失败，请尝试直接下载 PNG');
+    if (opening === openRevision && props.visible) alert('复制图片到剪切板失败，请尝试直接下载 PNG');
   } finally {
-    isCopying.value = false;
+    if (opening === openRevision) isCopying.value = false;
   }
 };
 
@@ -446,6 +446,7 @@ watch(
   async (newVal) => {
     openRevision++;
     renderRevision++;
+    renderedPng = null;
     autoCopyAttempted = false;
     copySuccess.value = false;
     copyNotice.value = '';
@@ -499,6 +500,7 @@ watch(
     <section
       ref="dialogRef"
       class="editor"
+      :class="{ 'editor-safari': isSafari }"
       :style="editorStyle"
       tabindex="-1"
       role="dialog"
@@ -506,115 +508,117 @@ watch(
       aria-label="分享图编辑器"
       @keydown="trapFocus"
     >
-      <div class="editor-body">
-        <main
-          class="preview-panel"
-          aria-label="分享图预览"
-          :aria-busy="isRendering || isExtracting"
-        >
-          <div ref="viewportRef" class="preview-viewport">
-            <div
-              class="preview-interaction"
-              :class="{ dragging: isDragging }"
-              @wheel.prevent="handleWheel"
-              @mousedown="handleMouseDown"
-            />
-            <div
-              v-if="previewDataUrl"
-              class="preview-image"
-              :style="{
-                transform: `translate(${translateX}px, ${translateY}px) scale(${scale})`,
-              }"
-            >
-              <img
-                :src="previewDataUrl"
-                alt="分享图预览"
-                :style="{
-                  width: `${imageNaturalWidth}px`,
-                  height: `${imageNaturalHeight}px`,
-                }"
+      <div class="editor-surface">
+        <div class="editor-body">
+          <main
+            class="preview-panel"
+            aria-label="分享图预览"
+            :aria-busy="isRendering || isExtracting"
+          >
+            <div ref="viewportRef" class="preview-viewport">
+              <div
+                class="preview-interaction"
+                :class="{ dragging: isDragging }"
+                @wheel.prevent="handleWheel"
+                @mousedown="handleMouseDown"
               />
+              <div
+                v-if="previewDataUrl"
+                class="preview-image"
+                :style="{
+                  transform: `translate(${translateX}px, ${translateY}px) scale(${scale})`,
+                }"
+              >
+                <img
+                  :src="previewDataUrl"
+                  alt="分享图预览"
+                  :style="{
+                    width: `${imageNaturalWidth}px`,
+                    height: `${imageNaturalHeight}px`,
+                  }"
+                />
+              </div>
+              <div
+                v-if="(!post || isExtracting || isRendering) && !renderError"
+                class="preview-loading"
+                role="status"
+                aria-label="正在生成预览"
+              >
+                <Loader2 :size="24" class="spin" />
+              </div>
+              <div v-if="renderError" class="preview-error" role="alert">
+                <p>{{ renderError }}</p>
+                <button class="secondary-button" @click="triggerRender">
+                  重试
+                </button>
+              </div>
             </div>
-            <div
-              v-if="(!post || isExtracting || isRendering) && !renderError"
-              class="preview-loading"
-              role="status"
-              aria-label="正在生成预览"
-            >
-              <Loader2 :size="24" class="spin" />
-            </div>
-            <div v-if="renderError" class="preview-error" role="alert">
-              <p>{{ renderError }}</p>
-              <button class="secondary-button" @click="triggerRender">
-                重试
+          </main>
+        </div>
+
+        <footer ref="footerRef" class="editor-footer">
+          <div class="appearance-controls">
+            <div class="theme-picker" role="group" aria-label="主题">
+              <button
+                v-for="theme in allThemes"
+                :key="theme.id"
+                class="theme-choice"
+                :class="{ selected: options.themeId === theme.id }"
+                :aria-pressed="options.themeId === theme.id"
+                :aria-label="theme.name"
+                :title="themeLabel(theme)"
+                @click="selectTheme(theme.id)"
+              >
+                <ThemeOrb :theme="theme" />
               </button>
             </div>
           </div>
-        </main>
-      </div>
-
-      <footer ref="footerRef" class="editor-footer">
-        <div class="appearance-controls">
-          <div class="theme-picker" role="group" aria-label="主题">
+          <div class="export-actions">
+            <span v-if="copyNotice" class="copy-notice" role="status" aria-live="polite" :title="copyNotice">
+              <Check v-if="copySuccess" :size="14" />{{ copySuccess ? '已复制' : '复制失败' }}
+            </span>
             <button
-              v-for="theme in allThemes"
-              :key="theme.id"
-              class="theme-choice"
-              :class="{ selected: options.themeId === theme.id }"
-              :aria-pressed="options.themeId === theme.id"
-              :aria-label="theme.name"
-              :title="themeLabel(theme)"
-              @click="selectTheme(theme.id)"
+              class="secondary-button"
+              :aria-label="copySuccess ? '已复制' : '复制图片'"
+              :title="copySuccess ? '已复制' : '复制图片'"
+              :disabled="
+                !post ||
+                isExtracting ||
+                isRendering ||
+                isCopying ||
+                isDownloading ||
+                !!renderError
+              "
+              @click="handleCopy"
             >
-              <ThemeOrb :theme="theme" />
+              <Check v-if="copySuccess" :size="16" /><Loader2
+                v-else-if="isCopying"
+                :size="16"
+                class="spin"
+              /><Copy v-else :size="18" />
+            </button>
+            <button
+              class="primary-button"
+              aria-label="保存图片"
+              title="保存图片"
+              :disabled="
+                !post ||
+                isExtracting ||
+                isRendering ||
+                isDownloading ||
+                isCopying ||
+                !!renderError
+              "
+              @click="handleDownload"
+            >
+              <Loader2 v-if="isDownloading" :size="16" class="spin" /><Download
+                v-else
+                :size="16"
+              />
             </button>
           </div>
-        </div>
-        <div class="export-actions">
-          <span v-if="copyNotice" class="copy-notice" role="status" aria-live="polite" :title="copyNotice">
-            <Check v-if="copySuccess" :size="14" />{{ copySuccess ? '已复制' : '复制失败' }}
-          </span>
-          <button
-            class="secondary-button"
-            :aria-label="copySuccess ? '已复制' : '复制图片'"
-            :title="copySuccess ? '已复制' : '复制图片'"
-            :disabled="
-              !post ||
-              isExtracting ||
-              isRendering ||
-              isCopying ||
-              isDownloading ||
-              !!renderError
-            "
-            @click="handleCopy"
-          >
-            <Check v-if="copySuccess" :size="16" /><Loader2
-              v-else-if="isCopying"
-              :size="16"
-              class="spin"
-            /><Copy v-else :size="18" />
-          </button>
-          <button
-            class="primary-button"
-            aria-label="保存图片"
-            title="保存图片"
-            :disabled="
-              !post ||
-              isExtracting ||
-              isRendering ||
-              isDownloading ||
-              isCopying ||
-              !!renderError
-            "
-            @click="handleDownload"
-          >
-            <Loader2 v-if="isDownloading" :size="16" class="spin" /><Download
-              v-else
-              :size="16"
-            />
-          </button>
-        </div>
-      </footer>
+        </footer>
+      </div>
     </section>
   </div>
 </template>
@@ -647,6 +651,12 @@ watch(
 }
 .editor {
   --editor-corner-radius: 24px;
+  --editor-surface-bg: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.075),
+    transparent 48%,
+    rgba(0, 0, 0, 0.06)
+  ), var(--editor-bg);
   position: relative;
   width: 832px;
   container-type: inline-size;
@@ -656,21 +666,20 @@ watch(
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background:
-    linear-gradient(
-      135deg,
-      rgba(255, 255, 255, 0.075),
-      transparent 48%,
-      rgba(0, 0, 0, 0.06)
-    ),
-    var(--editor-bg);
   border: 0;
   border-radius: var(--editor-corner-radius);
+  background: var(--editor-surface-bg);
   backdrop-filter: blur(44px) saturate(1.55);
   -webkit-backdrop-filter: blur(44px) saturate(1.55);
   box-shadow:
     0 32px 100px #0008,
     0 4px 16px #0003;
+}
+.editor-surface {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
 }
 .editor:focus {
   outline: none;
@@ -883,6 +892,35 @@ watch(
   .editor {
     border-radius: calc(var(--editor-corner-radius) * 1.35);
     corner-shape: superellipse(1.5);
+  }
+}
+/* The surface clips the preview and toolbar while the outer shell casts the shadow. */
+@supports (clip-path: shape(from 0 0, line to 100% 0, line to 100% 100%, close)) {
+  .editor-safari {
+    --corner: calc(var(--editor-corner-radius) * 1.35);
+    --tangent: calc(var(--corner) * .246);
+    border-radius: var(--corner);
+    overflow: visible;
+    background: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .editor-safari .editor-surface {
+    background: var(--editor-surface-bg);
+    backdrop-filter: blur(44px) saturate(1.55);
+    -webkit-backdrop-filter: blur(44px) saturate(1.55);
+    clip-path: shape(
+      from var(--corner) 0,
+      hline to calc(100% - var(--corner)),
+      curve to 100% var(--corner) with calc(100% - var(--tangent)) 0 / 100% var(--tangent),
+      vline to calc(100% - var(--corner)),
+      curve to calc(100% - var(--corner)) 100% with 100% calc(100% - var(--tangent)) / calc(100% - var(--tangent)) 100%,
+      hline to var(--corner),
+      curve to 0 calc(100% - var(--corner)) with var(--tangent) 100% / 0 calc(100% - var(--tangent)),
+      vline to var(--corner),
+      curve to var(--corner) 0 with 0 var(--tangent) / var(--tangent) 0,
+      close
+    );
   }
 }
 .export-actions button {

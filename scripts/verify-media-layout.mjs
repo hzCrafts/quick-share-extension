@@ -17,7 +17,9 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const suite = process.argv[2] || 'media-layout';
 if (!['media-layout', 'reply-share'].includes(suite)) throw new Error('Unknown browser suite');
 const negativeControl = suite === 'reply-share' && process.env.QS_REPLY_NEGATIVE_CONTROL === '1';
-const output = resolve(root, `.output/${suite}${negativeControl ? '-negative-control' : ''}-regression`);
+const browser = process.env.QS_TEST_BROWSER || 'chrome';
+const suiteTimeout = browser === 'webkit' ? 240000 : 90000;
+const output = resolve(root, `.output/${suite}${negativeControl ? '-negative-control' : ''}-regression${browser === 'webkit' ? '-webkit' : ''}`);
 await mkdir(output, { recursive: true });
 const session = `quickshare-${suite}-${process.pid}`;
 const cli = (...args) =>
@@ -32,6 +34,7 @@ const completed = new Promise((resolve) => {
 const server = await createServer({
   configFile: false,
   root,
+  define: { 'import.meta.env.SAFARI': browser === 'webkit' },
   optimizeDeps: { include: ['vue', 'lucide-vue-next', 'modern-screenshot'] },
   plugins: [vue(), ...(negativeControl ? [{
     name: 'restore-reported-timestamp-bug', enforce: 'pre',
@@ -41,7 +44,12 @@ const server = await createServer({
     },
   }] : [])],
   resolve: { alias: { '@': resolve(root, 'src') } },
-  server: { host: '127.0.0.1', port: 4183, strictPort: true },
+  server: {
+    host: '127.0.0.1',
+    port: 4183,
+    strictPort: true,
+    watch: { ignored: ['**/.output/**', '**/.wxt/**'] },
+  },
 });
 server.middlewares.use('/__media_results', async (req, res) => {
   const name = req.url?.slice(1);
@@ -53,6 +61,11 @@ server.middlewares.use('/__media_results', async (req, res) => {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const data = Buffer.concat(chunks);
+  if (name.endsWith('.png') && data.toString('hex', 0, 8) !== '89504e470d0a1a0a') {
+    res.statusCode = 422;
+    res.end('Invalid PNG');
+    return;
+  }
   await writeFile(resolve(output, name), data);
   res.end('ok');
   if (name === 'report.json') finish(JSON.parse(data.toString('utf8')));
@@ -61,17 +74,15 @@ server.middlewares.stack.unshift(server.middlewares.stack.pop());
 let timeout;
 try {
   await server.listen();
-  await cli('open', 'about:blank');
-  if (suite === 'reply-share') {
-    await cli('route', 'https://abs.twimg.com/**', '--body',
-      '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#777"/></svg>',
-      '--content-type', 'image/svg+xml', '--header', 'Access-Control-Allow-Origin: *');
-  }
+  await cli('open', 'about:blank', '--browser', browser);
+  await cli('route', 'https://abs.twimg.com/**', '--body',
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#777"/></svg>',
+    '--content-type', 'image/svg+xml', '--header', 'Access-Control-Allow-Origin: *');
   await cli('goto', `http://127.0.0.1:4183/tests/browser/${suite}.html`);
   const report = await Promise.race([
     completed,
     new Promise((_, reject) => {
-      timeout = setTimeout(() => reject(new Error(`Browser ${suite} checks timed out after 90 seconds`)), 90000);
+      timeout = setTimeout(() => reject(new Error(`Browser ${suite} checks timed out after ${suiteTimeout / 1000} seconds`)), suiteTimeout);
     }),
   ]);
   console.log(JSON.stringify(suite === 'reply-share'

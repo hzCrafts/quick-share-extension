@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils';
 import ShareModal from '@/components/modal/ShareModal.vue';
 import {
-  copyCardToClipboard,
   downloadCardAsPng,
   renderCardToCanvas,
 } from '@/utils/exporter';
@@ -15,7 +14,6 @@ vi.mock('@/utils/exporter', () => ({
     toBlob: (cb: (blob: Blob) => void) =>
       cb(new Blob(['png'], { type: 'image/png' })),
   })),
-  copyCardToClipboard: vi.fn(async () => true),
   downloadCardAsPng: vi.fn(async () => {}),
 }));
 const samplePost: PostData = {
@@ -29,7 +27,7 @@ const samplePost: PostData = {
   excerptBeforeHtml: '<p>前文</p>',
 };
 let wrapper: VueWrapper;
-const writeClipboard = vi.fn(async () => {});
+const writeClipboard = vi.fn(async (_items: { data: Record<string, Blob> }[]) => {});
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
@@ -71,20 +69,23 @@ describe('简洁分享编辑器', () => {
     expect(wrapper.find('.has-outer-padding').exists()).toBe(true);
     expect(wrapper.get('.qs-excerpt-wrapper').text()).toContain('核心金句');
   });
-  it('exports the unscaled offscreen source, never the preview image', async () => {
+  it('copies the current offscreen PNG directly and downloads at Retina scale', async () => {
     await open();
+    const initialItem = writeClipboard.mock.calls[0]?.[0][0];
+    await wrapper.findAll('footer .theme-choice')[1].trigger('click');
+    await vi.advanceTimersByTimeAsync(150);
+    await flushPromises();
     await wrapper
       .findAll('button')
       .find((button) => button.classes().includes('secondary-button'))!
       .trigger('click');
+    expect(writeClipboard).toHaveBeenCalledTimes(2);
+    expect(writeClipboard.mock.calls[1]?.[0][0].data['image/png']).not.toBe(initialItem?.data['image/png']);
+    expect(renderCardToCanvas).toHaveBeenCalledTimes(2);
     await wrapper
       .findAll('button')
       .find((button) => button.attributes('aria-label') === '保存图片')!
       .trigger('click');
-    expect(copyCardToClipboard).toHaveBeenCalledWith(
-      wrapper.get('.render-source > div').element,
-      expect.objectContaining({ scale: 2.5 })
-    );
     expect(downloadCardAsPng).toHaveBeenCalledWith(
       wrapper.get('.render-source > div').element,
       expect.any(String),

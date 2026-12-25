@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { XAdapter } from '@/adapters/x.adapter';
 import { X_TWEET_SIMPLE_HTML, X_TWEET_MULTILINE_IMAGES_HTML } from '../fixtures/x.fixture';
-import { quotedRootFixture, QUOTED_ROOT_COMMENT } from '../fixtures/x-quoted-root.fixture';
+import { quotedRootFixture, QUOTED_ROOT_COMMENT, SAM_REPLY_PATH, TIMELINE_PARENT, TIMELINE_REPLY } from '../fixtures/x-quoted-root.fixture';
 
 describe('XAdapter 结构解析与数据提取测试', () => {
   let adapter: XAdapter;
@@ -21,6 +21,65 @@ describe('XAdapter 结构解析与数据提取测试', () => {
   });
 
   afterEach(() => adapter.stop());
+
+  describe('linked replies outside the original post detail page', () => {
+    beforeEach(() => {
+      Object.defineProperty(window, 'location', { value: new URL('https://x.com/home'), writable: true });
+      document.body.innerHTML = TIMELINE_PARENT + TIMELINE_REPLY;
+      // happy-dom has no layout. Place both segments in their avatar columns.
+      const avatar = document.querySelector('#timeline-reply [data-testid="Tweet-User-Avatar"]')!;
+      avatar.before(document.querySelector('.thread-header')!);
+    });
+
+    it.each(['/home', '/sama/with_replies', '/search?q=Astra', SAM_REPLY_PATH])('attaches the outer post and keeps its native quote on %s', async path => {
+      Object.defineProperty(window, 'location', { value: new URL(path, 'https://x.com'), writable: true });
+      const post = await adapter.extract(document.getElementById('timeline-reply')!);
+      expect(post?.url).toBe('https://x.com' + SAM_REPLY_PATH);
+      expect(post?.contextThread?.rootPost?.author.handle).toBe('@DhruvvSaroha');
+      expect(post?.contextThread?.rootPost?.contentHtml).toContain('Astra 6.4');
+      expect(post?.contextThread?.rootPost?.quoteHtml).toContain('urgent moment');
+      expect(post?.contextThread?.parentPost).toBeUndefined();
+      expect((await adapter.extract(document.getElementById('timeline-parent')!))?.contextThread).toBeUndefined();
+    });
+
+    it('recognizes one conversation wrapping multiple cells without visible connectors', async () => {
+      document.querySelectorAll('[style*="width:2px"]').forEach(el => el.remove());
+      document.body.innerHTML = `<div data-testid="conversationthread">${document.body.innerHTML}</div>`;
+      const post = await adapter.extract(document.getElementById('timeline-reply')!);
+      expect(post?.contextThread?.rootPost?.url).toBe('https://x.com/DhruvvSaroha/status/200');
+    });
+
+    it.each(['#timeline-parent', '#timeline-reply'])('does not infer a timeline parent with the line missing from %s', async selector => {
+      document.querySelector(selector + ' [style*="width:2px"]')!.remove();
+      expect((await adapter.extract(document.getElementById('timeline-reply')!))?.contextThread).toBeUndefined();
+    });
+
+    it('never joins visible line segments across an ad', async () => {
+      document.body.firstElementChild!.insertAdjacentHTML('afterend', '<article data-testid="tweet"><span>Ad</span></article>');
+      expect((await adapter.extract(document.getElementById('timeline-reply')!))?.contextThread).toBeUndefined();
+    });
+
+    it('keeps separate feeds independent even with matching connector segments', async () => {
+      document.body.firstElementChild!.setAttribute('role', 'feed');
+      document.body.lastElementChild!.setAttribute('role', 'feed');
+      expect((await adapter.extract(document.getElementById('timeline-reply')!))?.contextThread).toBeUndefined();
+    });
+
+    it('keeps excerpts independent of connected timeline posts', async () => {
+      const post = await adapter.extract(document.getElementById('timeline-reply')!, { selectedText: 'ok' });
+      expect(post?.isExcerpt).toBe(true);
+      expect(post?.contextThread).toBeUndefined();
+    });
+
+    it('does not repeat the quoted text when the parent only adds an attachment', async () => {
+      document.querySelector('#timeline-parent [data-testid="tweetText"]')!.outerHTML =
+        '<div data-testid="tweetPhoto"><img src="https://pbs.twimg.com/media/parent.jpg?name=large"></div>';
+      const root = (await adapter.extract(document.getElementById('timeline-reply')!))?.contextThread?.rootPost;
+      expect(root?.media).toHaveLength(1);
+      expect(root?.contentHtml).toBeUndefined();
+      expect(root?.quoteHtml).toContain('urgent moment');
+    });
+  });
 
   it.each([false, true])('attaches a quoted focal post to its first-level comment (linked quote time: %s)', async linked => {
     Object.defineProperty(window, 'location', { value: new URL('https://x.com/landiantech/status/2119727913243414747'), writable: true });

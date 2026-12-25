@@ -253,8 +253,12 @@ describe('ShareCard 组件 DOM 结构渲染与保真度测试', () => {
         expect(wrapper.get('.qs-reply-quote time').attributes('datetime')).toBe('2026-11-09T09:44:51.000Z');
         const html = wrapper.html();
         expect(html.indexOf('中专生')).toBeLessThan(html.indexOf('comment-table.jpg'));
-        expect(html.indexOf('comment-table.jpg')).toBeLessThan(html.indexOf('只要你的脸皮够'));
         expect(html.indexOf('只要你的脸皮够')).toBeLessThan(html.indexOf('Thanks 😉'));
+        expect(html.indexOf('Thanks 😉')).toBeLessThan(html.indexOf('中专生'));
+        expect(wrapper.findAll('.qs-thread-row')).toHaveLength(2);
+        expect(wrapper.findAll('.quick-share-quote-tweet')).toHaveLength(1);
+        expect(wrapper.get('.qs-thread-reply .quick-share-quote-name').text()).toBe('Peter');
+        expect(wrapper.get('.qs-thread-reply .quick-share-quote-img').attributes('src')).toContain('comment-table.jpg');
         expect(wrapper.get('.qs-footer-url').attributes('title')).toBe('https://x.com/china_TCL/status/2119765663921459555');
       } finally { wrapper?.unmount(); adapter.stop(); source.remove(); }
     });

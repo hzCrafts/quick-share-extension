@@ -2,7 +2,7 @@
   "name": "quick-share-extension",
   "description": "Chrome extension to generate beautiful shareable post images from social platforms like X, Zhihu, and more.",
   "private": true,
-  "version": "0.3.17",
+  "version": "0.3.18",
   "type": "module",
   "scripts": {
     "dev": "wxt",
@@ -10,6 +10,8 @@
     "build": "wxt build",
     "build:test": "pnpm build && node scripts/prepare-test-package.mjs",
     "build:firefox": "wxt build -b firefox",
+    "build:safari": "wxt build -b safari --mv3",
+    "package:safari": "pnpm build:safari && node scripts/package-safari.mjs",
     "zip": "wxt zip",
     "zip:firefox": "wxt zip -b firefox",
     "postinstall": "wxt prepare",
