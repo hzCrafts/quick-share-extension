@@ -5,7 +5,7 @@ import ShareCard from '@/components/card/ShareCard.vue';
 import cardSource from '@/components/card/ShareCard.vue?raw';
 import { XAdapter } from '@/adapters/x.adapter';
 import type { PostData, PostMedia } from '@/types/post';
-import type { CardRenderOptions } from '@/types/theme';
+import { BUILTIN_THEMES, type CardRenderOptions } from '@/types/theme';
 
 // Check the cascade: DOM-only tests missed the video overrides that removed
 // mosaic row spans and made images size themselves to their original height.
@@ -110,7 +110,7 @@ async function casesFor(media: PostMedia[]) {
   ];
 }
 
-describe.each(['raycast-dark', 'liquid-glass', 'craft-editorial'])('media CSS in %s', (themeId) => {
+describe.each(Object.keys(BUILTIN_THEMES))('media CSS in %s', (themeId) => {
   // All permutations, including video-first/photo-first and 3 or 4 videos.
   it.each([...patterns, ...largerPatterns])(
     'keeps %s compact in posts, native quotes and reply quotes',

@@ -1,10 +1,7 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils';
 import ShareModal from '@/components/modal/ShareModal.vue';
-import {
-  downloadCardAsPng,
-  renderCardToCanvas,
-} from '@/utils/exporter';
+import { renderCardToCanvas } from '@/utils/exporter';
 import type { PostData } from '@/types/post';
 
 vi.mock('@/utils/exporter', () => ({
@@ -14,7 +11,6 @@ vi.mock('@/utils/exporter', () => ({
     toBlob: (cb: (blob: Blob) => void) =>
       cb(new Blob(['png'], { type: 'image/png' })),
   })),
-  downloadCardAsPng: vi.fn(async () => {}),
 }));
 const samplePost: PostData = {
   id: '1',
@@ -36,6 +32,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   wrapper?.unmount();
+  vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -60,9 +57,20 @@ describe('简洁分享编辑器', () => {
     expect(wrapper.text()).not.toContain('高清 PNG');
     expect(wrapper.find('aside').exists()).toBe(false);
     expect(wrapper.get('footer .theme-picker').findAll('button')).toHaveLength(
-      3
+      4
     );
     expect(wrapper.find('footer [role="switch"]').exists()).toBe(false);
+  });
+  it('only adds the meadow illustration when Cloud Radio is selected', async () => {
+    await open();
+    const meadow = wrapper.get('button[aria-label="云朵电台"]');
+    expect(wrapper.find('.qs-meadow-field').exists()).toBe(false);
+    await meadow.trigger('click');
+    expect(meadow.attributes('aria-pressed')).toBe('true');
+    expect(wrapper.get('.qs-meadow-field').attributes('aria-hidden')).toBe('true');
+    await wrapper.get('button[aria-label="Raycast 曜石"]').trigger('click');
+    expect(wrapper.find('.qs-meadow-field').exists()).toBe(false);
+    expect(wrapper.find('.qs-meadow-sky').exists()).toBe(false);
   });
   it('keeps the default background padding in the export source', async () => {
     await open();
@@ -82,15 +90,41 @@ describe('简洁分享编辑器', () => {
     expect(writeClipboard).toHaveBeenCalledTimes(2);
     expect(writeClipboard.mock.calls[1]?.[0][0].data['image/png']).not.toBe(initialItem?.data['image/png']);
     expect(renderCardToCanvas).toHaveBeenCalledTimes(2);
-    await wrapper
-      .findAll('button')
-      .find((button) => button.attributes('aria-label') === '保存图片')!
-      .trigger('click');
-    expect(downloadCardAsPng).toHaveBeenCalledWith(
+    expect(renderCardToCanvas).toHaveBeenLastCalledWith(
       wrapper.get('.render-source > div').element,
-      expect.any(String),
       expect.objectContaining({ scale: 2.5 })
     );
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    await wrapper.get('[aria-label="保存图片"]').trigger('click');
+    expect(click).toHaveBeenCalledOnce();
+    const download = click.mock.instances[0] as unknown as HTMLAnchorElement;
+    expect(download.href).toBe(wrapper.get('.preview-image img').attributes('src'));
+    expect(download.download).toMatch(/^quick-share-zhihu-\d+\.png$/);
+    expect(renderCardToCanvas).toHaveBeenCalledTimes(2);
+  });
+  it('makes the PNG available while automatic copying is pending', async () => {
+    let finish!: () => void;
+    writeClipboard.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    await open();
+    expect(writeClipboard).toHaveBeenCalledOnce();
+    expect(wrapper.get('.preview-panel').attributes('aria-busy')).toBe('false');
+    expect(wrapper.get('.preview-image img').attributes('src')).toBeTruthy();
+    expect(wrapper.get('[aria-label="保存图片"]').attributes('disabled')).toBeUndefined();
+    expect(wrapper.find('.copy-notice').exists()).toBe(false);
+    finish();
+    await flushPromises();
+    expect(wrapper.get('.copy-notice').text()).toBe('已复制');
+  });
+  it('waits for the final post before exporting and copying', async () => {
+    wrapper = mount(ShareModal, { props: { post: samplePost, visible: true, isExtracting: true } });
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(renderCardToCanvas).not.toHaveBeenCalled();
+    await wrapper.setProps({ isExtracting: false, post: { ...samplePost, content: '提取完成' } });
+    await vi.advanceTimersByTimeAsync(10);
+    await flushPromises();
+    expect(renderCardToCanvas).toHaveBeenCalledOnce();
+    expect(writeClipboard).toHaveBeenCalledOnce();
   });
   it('copies once on open and shows a temporary success notice', async () => {
     await open();

@@ -5,7 +5,7 @@ import ShareCard from '@/components/card/ShareCard.vue';
 import cardSource from '@/components/card/ShareCard.vue?raw';
 import { XAdapter } from '@/adapters/x.adapter';
 import { extractSelection } from '@/utils/selection';
-import type { CardRenderOptions } from '@/types/theme';
+import { BUILTIN_THEMES, type CardRenderOptions } from '@/types/theme';
 
 // Vitest normally stubs SFC styles. Load the component's compiled stylesheet
 // here so the assertions cover the CSS cascade, not just the presence of tags.
@@ -14,7 +14,7 @@ const css = compileStyle({
   id: (ShareCard as typeof ShareCard & { __scopeId: string }).__scopeId,
   scoped: true,
 }).code;
-const themes = ['raycast-dark', 'liquid-glass', 'craft-editorial'] as const;
+const themes = Object.keys(BUILTIN_THEMES);
 const options: CardRenderOptions = {
   themeId: 'raycast-dark', showOuterPadding: true, padding: 24,
   showQrCode: false, showWatermark: false, showStats: false,

@@ -4,6 +4,16 @@ import { mediaLayoutClasses, videoPairColumns } from '@/utils/media-layout';
 import { cleanShareUrl } from '@/utils/url';
 import { sanitizeHtmlForCard } from '@/utils/exporter';
 
+// Keep injection, excerpts and reply lookup on the same post boundary.
+const TWEET_SELECTOR = [
+  '[data-testid="tweet"]',
+  'article:has([data-testid="User-Name"]):has(a[href*="/status/"] time):not(:has([data-testid="tweet"]))',
+].join(', ');
+const ACTION_GROUP = '[role="group"], [role="toolbar"]';
+const NON_ACTION_AREA = [
+  '[data-testid="quoteTweet"]', '[data-testid="tweetPhoto"]', '[data-testid="videoPlayer"]',
+  '[role="link"][tabindex="0"]', '[aria-hidden="true"]', '[hidden]',
+].join(', ');
 const LINK_CARD_SELECTOR = '[data-testid="card.wrapper"], [data-testid="card.layoutLarge.detail"], [data-testid="card.layoutSmall.detail"], [data-testid="linkCard"]';
 
 export class XAdapter extends BaseAdapter {
@@ -12,6 +22,7 @@ export class XAdapter extends BaseAdapter {
   private cachedFocalId: string | null = null;
   private cachedFocalHtml = '';
   private cachedFocalPost: Promise<PostData | null> | null = null;
+  private readonly buttons = new WeakMap<HTMLElement, HTMLElement>();
   private observer: MutationObserver | null = null;
   private onShareCallback: OnShareTrigger | null = null;
 
@@ -21,8 +32,7 @@ export class XAdapter extends BaseAdapter {
 
   start(onShare: OnShareTrigger): void {
     this.onShareCallback = onShare;
-    this.scanAndInject();
-
+    this.observer?.disconnect();
     this.observer = new MutationObserver(() => {
       this.scanAndInject();
     });
@@ -30,7 +40,9 @@ export class XAdapter extends BaseAdapter {
     this.observer.observe(document.body, {
       childList: true,
       subtree: true,
+      attributeFilter: ['role', 'data-testid', 'hidden', 'aria-hidden'],
     });
+    this.scanAndInject();
   }
 
   stop(): void {
@@ -50,7 +62,7 @@ export class XAdapter extends BaseAdapter {
   findEntityFromNode(node: Node): HTMLElement | null {
     const el = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement) as HTMLElement | null;
     if (!el) return null;
-    return el.closest<HTMLElement>('article[data-testid="tweet"]');
+    return el.closest<HTMLElement>(TWEET_SELECTOR);
   }
 
   /**
@@ -112,12 +124,41 @@ export class XAdapter extends BaseAdapter {
     this.cachedFocalPost = this.extract(root, undefined, true);
   }
 
+  private findActionRow(tweet: HTMLElement): HTMLElement | null {
+    const belongsToPost = (el: HTMLElement) => {
+      const excluded = el.closest(NON_ACTION_AREA);
+      return (!excluded || excluded === tweet || !tweet.contains(excluded)) && el.closest(TWEET_SELECTOR) === tweet;
+    };
+
+    // Prefer the native controls. A media carousel can be the first "group",
+    // and the actual action row may have no group role at all.
+    const controls = Array.from(tweet.querySelectorAll<HTMLElement>(
+      '[data-testid="reply"], [data-testid="retweet"], [data-testid="unretweet"], [data-testid="like"], [data-testid="unlike"]'
+    )).filter(belongsToPost);
+    for (let row = controls[0]?.parentElement; row && row !== tweet; row = row.parentElement) {
+      if (controls.length > 1 ? controls.every(control => row.contains(control)) : row.matches(ACTION_GROUP)) return row;
+    }
+    // During hydration the only group may still be the media carousel.
+    const groups = tweet.querySelectorAll<HTMLElement>(ACTION_GROUP);
+    return Array.from(groups).reverse().find(group =>
+      belongsToPost(group) && !group.querySelector('[data-testid="tweetPhoto"], [data-testid="videoPlayer"], [data-testid="tweetText"]')
+    ) ?? null;
+  }
+
   private scanAndInject(): void {
-    const tweets = document.querySelectorAll<HTMLElement>('article[data-testid="tweet"]');
+    const tweets = document.querySelectorAll<HTMLElement>(TWEET_SELECTOR);
     this.rememberFocalPost(Array.from(tweets));
     tweets.forEach((tweet) => {
-      const actionGroup = tweet.querySelector<HTMLElement>('div[role="group"]');
-      if (!actionGroup || actionGroup.querySelector('.quick-share-x-wrapper')) return;
+      const actionGroup = this.findActionRow(tweet);
+      const mounted = this.buttons.get(tweet);
+      if (actionGroup && mounted?.parentElement === actionGroup && mounted.firstElementChild) return;
+      mounted?.remove();
+      if (!actionGroup) return;
+      // Cloned rows retain markup but lose listeners. Only replace a row
+      // we owned, so two installed copies cannot keep replacing each other.
+      const existing = actionGroup.querySelector(':scope > .quick-share-x-wrapper');
+      if (existing && !mounted) return;
+      existing?.remove();
 
       const wrapper = document.createElement('div');
       wrapper.className = 'quick-share-x-wrapper';
@@ -159,6 +200,7 @@ export class XAdapter extends BaseAdapter {
       };
 
       wrapper.appendChild(btn);
+      this.buttons.set(tweet, wrapper);
       actionGroup.appendChild(wrapper);
     });
   }
@@ -545,8 +587,8 @@ export class XAdapter extends BaseAdapter {
 
       if (!currentTweetId) return undefined;
 
-      const tweets = Array.from(document.querySelectorAll<HTMLElement>('article[data-testid="tweet"]'))
-        .filter(t => !t.parentElement?.closest('article[data-testid="tweet"]'));
+      const tweets = Array.from(document.querySelectorAll<HTMLElement>(TWEET_SELECTOR))
+        .filter(t => !t.parentElement?.closest(TWEET_SELECTOR));
       this.rememberFocalPost(tweets);
 
       // The timeline has no focal ID. As with a direct reply URL, walk only
@@ -647,7 +689,7 @@ export class XAdapter extends BaseAdapter {
   private getOwnTimestamp(tweet: HTMLElement): HTMLTimeElement | undefined {
     const quote = this.findQuoteElement(tweet);
     return Array.from(tweet.querySelectorAll('time')).find(time =>
-      !quote?.contains(time) && time.closest('article[data-testid="tweet"]') === tweet
+      !quote?.contains(time) && time.closest(TWEET_SELECTOR) === tweet
     );
   }
 

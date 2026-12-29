@@ -1,3 +1,4 @@
+import { BUILTIN_THEMES } from '@/types/theme';
 import { afterEach, describe, expect, it } from 'vitest';
 import { mount } from '@vue/test-utils';
 import { XAdapter } from '@/adapters/x.adapter';
@@ -45,7 +46,7 @@ describe('X Article selections carry their own header', () => {
     expect(post?.article).toBeUndefined();
     expect(post?.content).toBe('Ordinary post');
   });
-  it.each(['raycast-dark', 'liquid-glass', 'craft-editorial'])('renders cover/title before excerpt in %s, with graceful cover failure', async themeId => {
+  it.each(Object.keys(BUILTIN_THEMES))('renders cover/title before excerpt in %s, with graceful cover failure', async themeId => {
     const { range, adapter } = setup();
     const post = await extractSelection(adapter, range);
     const wrapper = mount(ShareCard, { props: { post: post!, options: {

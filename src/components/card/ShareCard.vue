@@ -258,6 +258,11 @@ watch(() => props.post.article?.coverUrl, () => { articleCoverFailed.value = fal
       />
     </div>
 
+    <template v-if="currentTheme.id === 'cloud-radio' && options.showOuterPadding">
+      <div class="qs-meadow-sky" aria-hidden="true" />
+      <div class="qs-meadow-field" aria-hidden="true" />
+    </template>
+
     <!-- 卡片主体 (圆角、浮起多层立体阴影、物理材质) -->
     <div class="qs-card">
       <!-- 顶部 1px Specular 镜面高光反射光刃 (Apple Liquid Glass / Raycast 硬件质感) -->
@@ -277,20 +282,20 @@ watch(() => props.post.article?.coverUrl, () => { articleCoverFailed.value = fal
           <div v-if="isWechatArticle" class="qs-publisher-avatar">
             <img
               v-if="post.author.avatarUrl && !accountAvatarFailed"
+              crossorigin="anonymous"
               :src="post.author.avatarUrl"
               :alt="post.author.name"
-              crossorigin="anonymous"
               @error="accountAvatarFailed = true"
             />
             <ThemeOrb v-else :theme="currentTheme" class="qs-publisher-orb" />
           </div>
           <img
             v-else-if="post.author.avatarUrl"
+            crossorigin="anonymous"
             :src="post.author.avatarUrl"
             alt="avatar"
             class="qs-avatar-img"
             :style="avatarRadiusStyle"
-            crossorigin="anonymous"
           />
           <div
             v-else
@@ -308,16 +313,14 @@ watch(() => props.post.article?.coverUrl, () => { articleCoverFailed.value = fal
             <time v-if="formatPostDate(post.createdAt)" class="qs-post-date" :datetime="post.createdAt">{{ formatPostDate(post.createdAt) }}</time>
           </div>
         </div>
-
-
       </div>
 
       <!-- Content 区域 -->
         <!-- Content: 标题（如有）与正文/图文流 -->
         <div v-if="hasCardContent" class="qs-card-content">
           <section v-if="post.isExcerpt && post.article" class="qs-article-heading">
-            <img v-if="post.article.coverUrl && !articleCoverFailed" :src="post.article.coverUrl"
-              class="qs-article-cover" alt="" crossorigin="anonymous" @error="articleCoverFailed = true" />
+            <img v-if="post.article.coverUrl && !articleCoverFailed" crossorigin="anonymous" :src="post.article.coverUrl"
+              class="qs-article-cover" alt="" @error="articleCoverFailed = true" />
             <h3 class="qs-article-title">{{ post.article.title }}</h3>
           </section>
           <!-- 1. AI 对话场景：用户提问 Prompt -->
@@ -418,7 +421,7 @@ watch(() => props.post.article?.coverUrl, () => { articleCoverFailed.value = fal
           </template>
         </div>
 
-        <!-- 帖子附图：单图原比例，多图使用紧凑网格 -->
+        <!-- Keep crossorigin before :src to avoid a second request in WebKit. -->
         <div
           v-if="!post.isExcerpt && post.media && post.media.length > 0"
           class="qs-media-gallery"
@@ -437,11 +440,11 @@ watch(() => props.post.article?.coverUrl, () => { articleCoverFailed.value = fal
               class="quick-share-video-container"
             >
               <img
+                crossorigin="anonymous"
                 :src="item.posterUrl || item.url"
                 :data-qs-display-ratio="item.displayAspectRatio"
                 alt="video thumbnail"
                 class="qs-media-img"
-                crossorigin="anonymous"
               />
               <div class="qs-video-play-badge">
                 <svg viewBox="0 0 24 24" fill="currentColor" class="w-6 h-6 ml-0.5">
@@ -457,11 +460,11 @@ watch(() => props.post.article?.coverUrl, () => { articleCoverFailed.value = fal
             </div>
             <img
               v-else
+              crossorigin="anonymous"
               :src="item.url"
               :data-qs-display-ratio="item.displayAspectRatio"
               alt="media"
               class="qs-media-img"
-              crossorigin="anonymous"
             />
           </div>
         </div>
@@ -482,7 +485,7 @@ watch(() => props.post.article?.coverUrl, () => { articleCoverFailed.value = fal
       >
         <span v-if="isXThread && index === 0" class="qs-thread-line" aria-hidden="true" />
         <div class="quick-share-quote-header qs-reply-quote-header">
-          <img v-if="entry.author.avatarUrl" :src="entry.author.avatarUrl" class="quick-share-quote-avatar" alt="avatar" crossorigin="anonymous" />
+          <img v-if="entry.author.avatarUrl" crossorigin="anonymous" :src="entry.author.avatarUrl" class="quick-share-quote-avatar" alt="avatar" />
           <span v-else class="quick-share-quote-avatar qs-quote-avatar-fallback">{{ entry.author.name.slice(0, 1) }}</span>
           <span class="quick-share-quote-name">{{ entry.author.name }}</span>
           <span v-if="entry.author.handle" class="quick-share-quote-handle">{{ entry.author.handle }}</span>
@@ -494,7 +497,7 @@ watch(() => props.post.article?.coverUrl, () => { articleCoverFailed.value = fal
         </div>
         <div v-if="entry.media?.length" class="quick-share-quote-media-grid" :data-qs-media-platform="entry.platform" :class="mediaLayout(entry.media)" :style="mediaGridStyle(entry.media)">
           <div v-for="(item, index) in entry.media" :key="index" :class="{ 'quick-share-video-container': item.type === 'video', 'qs-video-media-item': item.type === 'video' }">
-            <img :src="item.posterUrl || item.url" :data-qs-display-ratio="item.displayAspectRatio" class="quick-share-quote-img" alt="media" crossorigin="anonymous" />
+            <img crossorigin="anonymous" :src="item.posterUrl || item.url" :data-qs-display-ratio="item.displayAspectRatio" class="quick-share-quote-img" alt="media" />
             <template v-if="item.type === 'video'">
               <div class="qs-video-play-badge"><svg viewBox="0 0 24 24" fill="currentColor" class="w-6 h-6 ml-0.5"><path d="M8 5v14l11-7z" /></svg></div>
               <div v-if="item.duration" class="qs-video-duration-badge">{{ item.duration }}</div>
@@ -514,10 +517,10 @@ watch(() => props.post.article?.coverUrl, () => { articleCoverFailed.value = fal
         </div>
         <div v-if="platformConfig.faviconUrl" class="qs-platform-badge" :title="platformConfig.name">
           <img
+            crossorigin="anonymous"
             :src="platformConfig.faviconUrl"
             :alt="platformConfig.name"
             class="qs-platform-icon"
-            crossorigin="anonymous"
             @error="(e: any) => e.target.style.display = 'none'"
           />
         </div>
@@ -694,6 +697,58 @@ watch(() => props.post.article?.coverUrl, () => { articleCoverFailed.value = fal
   border-radius: 1px;
   margin-right: 9px;
   background: #bd7d70;
+}
+
+/* The sky stretches on long posts. Pixel art stays at two CSS pixels per cell. */
+.qs-card-wrapper[data-theme='cloud-radio'].has-outer-padding {
+  padding: 42px;
+}
+.qs-meadow-sky,
+.qs-meadow-field {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  image-rendering: pixelated;
+}
+.qs-meadow-sky {
+  background:
+    url('@/assets/meadow-clouds.png') center top / 594px 160px no-repeat,
+    url('@/assets/meadow-hills.png') center bottom / 594px 180px no-repeat;
+}
+.qs-meadow-field {
+  z-index: 2;
+  top: auto;
+  height: 104px;
+  background: url('@/assets/meadow-field.png') center bottom / 594px 104px no-repeat;
+}
+.qs-card-wrapper[data-theme='cloud-radio'] .qs-card {
+  padding: 24px 26px;
+  border-radius: calc(18px * var(--qs-corner-scale));
+}
+.qs-card-wrapper[data-theme='cloud-radio'].has-outer-padding .qs-card {
+  /* Leave the lower right of the paper clear for the headphones. */
+  padding-bottom: 54px;
+}
+.qs-card-wrapper[data-theme='cloud-radio'] .qs-card-header {
+  padding-bottom: 14px;
+  border-bottom: 2px dashed #cfded1;
+}
+.qs-card-wrapper[data-theme='cloud-radio'] .qs-avatar-fallback {
+  background: #ffe28c;
+  color: #354a50;
+  border: 2px solid currentColor;
+}
+.qs-card-wrapper[data-theme='cloud-radio'] .qs-card-footer {
+  padding-top: 14px;
+  border-top: 2px dashed #cfded1;
+}
+.qs-card-wrapper[data-theme='cloud-radio'] .qs-footer-url,
+.qs-card-wrapper[data-theme='cloud-radio'] .qs-author-handle {
+  opacity: 1;
+}
+.qs-card-wrapper[data-theme='cloud-radio'] :deep(.quick-share-quote-tweet) {
+  background: #edf6ee;
+  border-color: #bed7c9;
 }
 
 /* 环境空间弥散光核容器 */

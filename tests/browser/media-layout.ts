@@ -1,3 +1,4 @@
+import { BUILTIN_THEMES } from '@/types/theme';
 import { createApp, nextTick, h, shallowRef } from 'vue';
 import ShareCard from '@/components/card/ShareCard.vue';
 import { XAdapter } from '@/adapters/x.adapter';
@@ -8,7 +9,7 @@ import { articleTweet, ARTICLE_TITLE } from '../fixtures/x-article.fixture';
 import { extractSelection } from '@/utils/selection';
 import '@/assets/style.css';
 
-const themes = ['raycast-dark', 'liquid-glass', 'craft-editorial'];
+const themes = Object.keys(BUILTIN_THEMES);
 const base = {
   id: 'main',
   platform: 'x',
@@ -197,9 +198,10 @@ function verify(host: HTMLElement, media: any[], context: string, label: string)
   }
   report.layouts++;
 }
-async function save(host: HTMLElement, name: string) {
+async function save(host: HTMLElement, name: string, checkPixels?: (ctx: CanvasRenderingContext2D) => void) {
   const c = await renderCardToCanvas(host, { scale: 2.5 });
   const ctx = c.getContext('2d')!;
+  checkPixels?.(ctx);
   const { width, height } = c;
   const edges = [
     ctx.getImageData(0, 0, 1, height),
@@ -220,8 +222,8 @@ async function save(host: HTMLElement, name: string) {
 
   const blob = await new Promise<Blob | null>(resolve => c.toBlob(resolve));
   if (!blob?.size) throw new Error(name + ': empty PNG export');
-  const saved = await fetch('/__media_results/' + name + '.png', { method: 'POST', body: blob });
-  assert(saved.ok, name + ': PNG could not be saved');
+  const saved = await fetch('/__media_results/' + name + '.png', { method: 'POST', body: await blob.arrayBuffer() });
+  assert(saved.ok, name + ': PNG could not be saved (HTTP ' + saved.status + ')');
   const outer = host.querySelector('.qs-card-wrapper')!.getBoundingClientRect();
   const card = host.querySelector('.qs-card')!.getBoundingClientRect();
   const insets = [card.left - outer.left, outer.right - card.right, card.top - outer.top, outer.bottom - card.bottom];
@@ -237,6 +239,21 @@ async function save(host: HTMLElement, name: string) {
     assert(near(content.top - header.bottom, 12), name + ': extra header-to-content gap');
   }
   const footer = host.querySelector('.qs-card-footer')!;
+  if (host.querySelector('[data-theme="cloud-radio"]')) {
+    // The illustration overlays the lower edge of the card, including on long posts.
+    const field = host.querySelector('.qs-meadow-field')!.getBoundingClientRect();
+    assert(near(field.bottom, outer.bottom) && near(field.height, 104), name + ': field moved or stretched');
+    assert(footer.getBoundingClientRect().bottom <= field.top + 14, name + ': headphones over the footer');
+    const sample = (x: number, fromBottom: number) =>
+      ctx.getImageData(Math.floor(x * 2.5), height - Math.round(fromBottom * 2.5), 1, 1).data;
+    const [r, g, b] = sample(200, 10);
+    assert(g > r && g > b, name + ': missing meadow in PNG');
+    // The two small ear pads follow the tilt of the cloud.
+    for (const [x, bottom] of [[453, 53], [503, 39]]) {
+      const [red, green, blue] = sample(x, bottom);
+      assert(red < 120 && green < 140 && blue < 150, name + ': missing headphone pad at ' + x);
+    }
+  }
   const previous = footer.previousElementSibling!;
   const lastBlock = previous.matches('.qs-native-quote') ? previous.querySelector('.quick-share-quote-tweet')! : previous;
   assert(near(footer.getBoundingClientRect().top - lastBlock.getBoundingClientRect().bottom, thread ? 16 : 12), name + ': extra footer gap');
@@ -311,6 +328,44 @@ async function run() {
     try {
       assert(!host.querySelector('.qs-card-content'), 'attachment-only post has an empty body');
       await save(host, `${theme}-attachment-only`);
+      report.layouts++;
+    } finally { close(); }
+  }
+  // A correct DOM layout can still export blank slots. Use distinct JPEGs
+  // with black side bars that should be cropped away by X's square frames.
+  for (const context of ['main', 'native', 'reply']) {
+    const source = document.createElement('canvas');
+    source.width = 1200;
+    source.height = 600;
+    const brush = source.getContext('2d')!;
+    const colors: number[][] = [];
+    const media = mediaFor(context === 'main' ? 'iiiiiiiii' : 'ivii').map((item, i) => {
+      brush.fillStyle = 'black';
+      brush.fillRect(0, 0, 1200, 600);
+      brush.fillStyle = `hsl(${i * 40} 80% 50%)`;
+      brush.fillRect(300, 0, 600, 600);
+      colors.push([...brush.getImageData(600, 300, 1, 1).data]);
+      return { ...item, url: source.toDataURL('image/jpeg'), aspectRatio: 2, displayAspectRatio: 1 };
+    });
+    source.width = source.height = 0;
+    const post = await contextPost(media, context);
+    const { host, close } = await render(post, 'raycast-dark');
+    try {
+      await save(host, 'gallery-pixels-' + context, ctx => {
+        const origin = host.querySelector('.qs-card-wrapper')!.getBoundingClientRect();
+        const images = host.querySelectorAll(selector(context) + ' img');
+        assert(images.length === colors.length, context + ': wrong attachment count');
+        images.forEach((image, index) => {
+          const r = image.getBoundingClientRect();
+          for (const fraction of [.1, .9]) {
+            const x = (r.left - origin.left + r.width * fraction) * 2.5;
+            const y = (r.top - origin.top + r.height * .4) * 2.5;
+            const pixel = ctx.getImageData(x, y, 1, 1).data;
+            assert(colors[index].every((value, channel) => Math.abs(value - pixel[channel]) < 10),
+              `${context}: missing, misplaced or incorrectly cropped JPEG ${index}, got ${pixel}`);
+          }
+        });
+      });
       report.layouts++;
     } finally { close(); }
   }
@@ -496,7 +551,7 @@ async function run() {
   await fetch('/__media_results/report.json', { method: 'POST', body: JSON.stringify(report, null, 2) });
 }
 run().catch(async (e) => {
-  report.failures.push(e.stack || String(e));
+  report.failures.push([String(e), e.stack].filter(Boolean).join("\n"));
   (window as any).report = report;
   (window as any).done = true;
   document.querySelector('#status')!.textContent = String(e);

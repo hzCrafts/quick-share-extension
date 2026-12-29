@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { mount } from '@vue/test-utils';
 import ShareCard from '@/components/card/ShareCard.vue';
 import type { PostData } from '@/types/post';
-import type { CardRenderOptions } from '@/types/theme';
+import { BUILTIN_THEMES, type CardRenderOptions } from '@/types/theme';
 import { XAdapter } from '@/adapters/x.adapter';
 import { quotedRootFixture, QUOTED_ROOT_COMMENT } from '../fixtures/x-quoted-root.fixture';
 
@@ -214,7 +214,7 @@ describe('ShareCard 组件 DOM 结构渲染与保真度测试', () => {
       expect(wrapper.findAll('h3')).toHaveLength(1);
     });
 
-    it.each(['raycast-dark', 'liquid-glass', 'craft-editorial'])('uses a theme orb in %s for WeChat', themeId => {
+    it.each(Object.keys(BUILTIN_THEMES))('uses a theme orb in %s for WeChat', themeId => {
       const wrapper = mount(ShareCard, { props: {
         post: { ...samplePost, platform: 'universal', url: 'https://mp.weixin.qq.com/s/article', author: { name: '公众号名称' } },
         options: { ...defaultOptions, themeId },
@@ -238,7 +238,7 @@ describe('ShareCard 组件 DOM 结构渲染与保真度测试', () => {
 
   describe('Reply quote cards', () => {
     const root: PostData = { id: 'root', platform: 'x', url: 'https://x.com/author/status/1', author: { name: 'Original author', handle: '@author' }, content: 'Original post', createdAt: '2026-09-20T01:00:00Z', media: [{ type: 'video', url: 'https://example.com/video', posterUrl: 'https://example.com/poster.png', duration: '1:20' }] };
-    it.each(['raycast-dark', 'liquid-glass', 'craft-editorial'])('extracts and renders the comment, media, quoted root and its native quote in %s', async themeId => {
+    it.each(Object.keys(BUILTIN_THEMES))('extracts and renders the comment, media, quoted root and its native quote in %s', async themeId => {
       Object.defineProperty(window, 'location', { value: new URL('https://x.com/landiantech/status/2119727913243414747'), writable: true });
       const source = document.createElement('div'); source.innerHTML = quotedRootFixture() + QUOTED_ROOT_COMMENT;
       document.body.appendChild(source);
@@ -262,7 +262,7 @@ describe('ShareCard 组件 DOM 结构渲染与保真度测试', () => {
         expect(wrapper.get('.qs-footer-url').attributes('title')).toBe('https://x.com/china_TCL/status/2119765663921459555');
       } finally { wrapper?.unmount(); adapter.stop(); source.remove(); }
     });
-    it.each(['raycast-dark', 'liquid-glass', 'craft-editorial'])('shows comment then root with video and date in %s', themeId => {
+    it.each(Object.keys(BUILTIN_THEMES))('shows comment then root with video and date in %s', themeId => {
       const wrapper = mount(ShareCard, { props: { post: { ...samplePost, platform: 'x', contentHtml: '<p>My reply</p>', contextThread: { rootPost: root } }, options: { ...defaultOptions, themeId } } });
       expect(wrapper.get('.qs-card-header').text()).toContain(samplePost.author.name);
       expect(wrapper.html().indexOf('My reply')).toBeLessThan(wrapper.html().indexOf('Original post'));

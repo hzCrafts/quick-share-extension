@@ -1,4 +1,4 @@
-import { domToCanvas } from 'modern-screenshot';
+import { createContext, domToCanvas } from 'modern-screenshot';
 import { BUILTIN_THEMES } from '@/types/theme';
 import { prepareOriginalMedia } from './media-fit';
 
@@ -357,7 +357,7 @@ export function applyCanvasBorderRadius(canvas: HTMLCanvasElement, radius: numbe
   return clippedCanvas;
 }
 
-function fillOuterFrameEdges(canvas: HTMLCanvasElement, scale: number): void {
+function fillOuterFrameEdges(canvas: HTMLCanvasElement, scale: number, baseColor?: string): void {
   const { width, height } = canvas;
   const edge = Math.max(2, Math.ceil(scale));
   const ctx = canvas.getContext('2d');
@@ -372,7 +372,84 @@ function fillOuterFrameEdges(canvas: HTMLCanvasElement, scale: number): void {
   ctx.drawImage(canvas, width - edge - 1, 0, 1, height, width - edge, 0, edge, height);
   ctx.drawImage(canvas, 0, edge, width, 1, 0, 0, width, edge);
   ctx.drawImage(canvas, 0, height - edge - 1, width, 1, 0, height - edge, width, edge);
+  // WebKit clears the canvas between SVG paints. Back any remaining
+  // translucent edge pixels with the frame color after the final paint.
+  if (baseColor) {
+    ctx.fillStyle = baseColor;
+    ctx.fillRect(0, 0, width, edge);
+    ctx.fillRect(0, height - edge, width, edge);
+    ctx.fillRect(0, 0, edge, height);
+    ctx.fillRect(width - edge, 0, edge, height);
+  }
   ctx.restore();
+}
+
+// Keep galleries out of the SVG payload. Preserve their layout in the clone
+// and draw the decoded photos once at export resolution.
+// Video posters and inline rich text stay in the DOM with their overlays.
+function separatePhotos(source: HTMLElement, scale: number) {
+  const galleries = source.querySelectorAll('.qs-media-original');
+  if (!galleries.length || source.querySelectorAll('.qs-media-original img').length < 2
+    || !CanvasRenderingContext2D.prototype.roundRect) return;
+
+  const frame = source.getBoundingClientRect();
+  const skip = new Set<Node>();
+  const photos: Array<{
+    galleryIndex: number;
+    index: number;
+    placeholder: HTMLElement;
+    draw: (ctx: CanvasRenderingContext2D) => void;
+  }> = [];
+  galleries.forEach((gallery, galleryIndex) => {
+    Array.from(gallery.children).forEach((item, index) => {
+      const image = item instanceof HTMLImageElement ? item : item.querySelector(':scope > img');
+      if (!(image instanceof HTMLImageElement) || image.closest('.quick-share-video-container')
+        || image.crossOrigin !== 'anonymous' || !image.complete || !image.naturalWidth || !image.naturalHeight) return;
+      const rect = image.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const style = getComputedStyle(image);
+      const radius = parseFloat(style.borderTopLeftRadius) || 0;
+      const ratio = (style.objectFit === 'cover' ? Math.max : Math.min)(
+        rect.width / image.naturalWidth, rect.height / image.naturalHeight);
+      const width = image.naturalWidth * ratio;
+      const height = image.naturalHeight * ratio;
+      const x = rect.left - frame.left, y = rect.top - frame.top;
+      const placeholder = document.createElement('div');
+      const background = getComputedStyle(item).backgroundColor;
+      placeholder.style.cssText = `flex:none;width:${rect.width}px;height:${rect.height}px;border-radius:${radius}px;background:${background}`;
+      skip.add(item);
+      photos.push({
+        galleryIndex, index, placeholder,
+        draw(ctx) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.roundRect(x, y, rect.width, rect.height, radius);
+          ctx.clip();
+          ctx.drawImage(image, x + (rect.width - width) / 2, y + (rect.height - height) / 2, width, height);
+          ctx.restore();
+        },
+      });
+    });
+  });
+  if (!photos.length) return;
+  return {
+    filter: (node: Node) => !skip.has(node),
+    restoreLayout(clone: HTMLElement) {
+      const grids = clone.querySelectorAll('.qs-media-original');
+      for (const { galleryIndex, index, placeholder } of photos) {
+        const grid = grids[galleryIndex];
+        grid.insertBefore(placeholder, grid.children.item(index));
+      }
+    },
+    paint(canvas: HTMLCanvasElement) {
+      const ctx = canvas.getContext('2d')!;
+      ctx.save();
+      ctx.scale(scale, scale);
+      ctx.imageSmoothingQuality = 'high';
+      photos.forEach(photo => photo.draw(ctx));
+      ctx.restore();
+    },
+  };
 }
 
 /**
@@ -408,14 +485,17 @@ export async function renderCardToCanvas(element: HTMLElement, options: ExportOp
     } catch {}
   }
 
-  const rawCanvas = await domToCanvas(target, {
+  const context = await createContext(target, {
     scale,
+    autoDestruct: true,
     font: false,
     backgroundColor: null,
     features: {
       removeControlCharacter: true,
     },
-    onCloneNode: safariShadow ? (cloned) => {
+    onCloneNode: (cloned) => {
+      photos?.restoreLayout(cloned as HTMLElement);
+      if (!safariShadow) return;
       // WebKit paints the outer box shadows off to the right inside foreignObject.
       const card = (cloned as HTMLElement).querySelector<HTMLElement>(':scope > .qs-card');
       const source = target.querySelector<HTMLElement>(':scope > .qs-card');
@@ -439,11 +519,25 @@ export async function renderCardToCanvas(element: HTMLElement, options: ExportOp
       });
       shadow.append(silhouette);
       card.before(shadow);
-    } : undefined,
+    },
   });
+  // createContext waits for image decoding. Filter before cloneNode, which
+  // can otherwise start a second network request for each uncached image.
+  const photos = separatePhotos(target, scale);
+  if (photos) context.filter = photos.filter;
+  // WebKit and Firefox need a second paint for embedded resources, but the
+  // default retry count grows with every image, gradient and CSS mask.
+  context.onEmbedNode = () => {
+    context.drawImageCount = Math.min(context.drawImageCount, 2);
+  };
+  const rawCanvas = await domToCanvas(context);
+  photos?.paint(rawCanvas);
 
   if (isOuterPadding) {
-    if (Object.hasOwn(BUILTIN_THEMES, target.dataset.theme || '')) fillOuterFrameEdges(rawCanvas, scale);
+    if (Object.hasOwn(BUILTIN_THEMES, target.dataset.theme || '')) {
+      const baseColor = target.dataset.theme === 'cloud-radio' ? getComputedStyle(target).backgroundColor : undefined;
+      fillOuterFrameEdges(rawCanvas, scale, baseColor);
+    }
     return rawCanvas;
   }
   return safariShadow ? rawCanvas : applyCanvasBorderRadius(rawCanvas, radius * scale, cornerShape);

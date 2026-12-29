@@ -19,10 +19,7 @@ import {
 import { getThemeById, loadCustomThemes } from '@/utils/theme-engine';
 import ShareCard from '@/components/card/ShareCard.vue';
 import ThemeOrb from '@/components/ThemeOrb.vue';
-import {
-  renderCardToCanvas,
-  downloadCardAsPng,
-} from '@/utils/exporter';
+import { renderCardToCanvas } from '@/utils/exporter';
 import {
   getLastCardTheme,
   setLastCardTheme,
@@ -170,10 +167,10 @@ const autoCopyPreview = async (blob: Blob) => {
   isCopying.value = true;
   try {
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-    if (opening === openRevision && props.visible) showCopyNotice(true);
+    if (opening === openRevision && props.visible && renderedPng === blob) showCopyNotice(true);
   } catch (error) {
     console.warn('[QuickShare] 自动复制失败:', error);
-    if (opening === openRevision && props.visible) showCopyNotice(false);
+    if (opening === openRevision && props.visible && renderedPng === blob) showCopyNotice(false);
   } finally {
     if (opening === openRevision) isCopying.value = false;
   }
@@ -185,12 +182,13 @@ const autoCopyPreview = async (blob: Blob) => {
 let renderTimer: ReturnType<typeof setTimeout> | undefined;
 let renderRevision = 0;
 let renderQueue = Promise.resolve();
+let preferencesReady = false;
 const previewScale = 2.5;
 const triggerRender = () => {
   if (renderTimer) clearTimeout(renderTimer);
   const revision = ++renderRevision;
   renderedPng = null;
-  if (!effectivePost.value) return;
+  if (!preferencesReady || !props.visible || props.isExtracting || !effectivePost.value) return;
   isRendering.value = true;
   renderError.value = '';
   renderTimer = setTimeout(() => {
@@ -203,20 +201,25 @@ const triggerRender = () => {
           scale: previewScale,
           cardRadius: options.cardRadius,
         });
-        const blob = await new Promise<Blob | null>((resolve) =>
-          canvas.toBlob(resolve, 'image/png')
-        );
-        if (!blob) throw new Error('Unable to encode preview');
+        const { width, height } = canvas;
+        let blob: Blob | null;
+        try {
+          if (revision !== renderRevision) return;
+          blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+        } finally {
+          canvas.width = canvas.height = 0;
+        }
+        if (!blob?.size) throw new Error('Unable to encode preview');
         if (revision !== renderRevision) return;
         url = URL.createObjectURL(blob);
         if (previewDataUrl.value) URL.revokeObjectURL(previewDataUrl.value);
-        imageNaturalWidth.value = canvas.width / previewScale;
-        imageNaturalHeight.value = canvas.height / previewScale;
+        imageNaturalWidth.value = width / previewScale;
+        imageNaturalHeight.value = height / previewScale;
         renderedPng = blob;
         previewDataUrl.value = url;
         await nextTick();
         resetToFit();
-        if (revision === renderRevision) await autoCopyPreview(blob);
+        if (revision === renderRevision) void autoCopyPreview(blob);
       } catch (err) {
         if (revision !== renderRevision) return;
         if (url) URL.revokeObjectURL(url);
@@ -226,7 +229,7 @@ const triggerRender = () => {
         if (revision === renderRevision) isRendering.value = false;
       }
     });
-  }, 100);
+  }, previewDataUrl.value ? 80 : 0);
 };
 
 /**
@@ -351,16 +354,15 @@ const handleCopy = async () => {
 };
 
 // 下载 2.5x 高清 PNG 图片
-const handleDownload = async () => {
-  if (!offscreenCardRef.value) return;
+const handleDownload = () => {
+  if (!renderedPng || !previewDataUrl.value) return;
   try {
     isDownloading.value = true;
     const platform = props.post?.platform || 'share';
-    await downloadCardAsPng(
-      offscreenCardRef.value,
-      `quick-share-${platform}-${Date.now()}.png`,
-      { scale: 2.5, quality: 0.98, cardRadius: options.cardRadius }
-    );
+    const link = document.createElement('a');
+    link.download = `quick-share-${platform}-${Date.now()}.png`;
+    link.href = previewDataUrl.value;
+    link.click();
   } catch (err) {
     console.error('[QuickShare] 下载失败:', err);
     alert('下载图片失败');
@@ -402,6 +404,7 @@ onMounted(async () => {
   }
   await nextTick();
 
+  preferencesReady = true;
   if (props.post) {
     if (typeof window !== 'undefined') {
       (window as any).__QUICK_SHARE_POST__ = props.post;
@@ -447,6 +450,9 @@ watch(
     openRevision++;
     renderRevision++;
     renderedPng = null;
+    preferencesReady = false;
+    if (previewDataUrl.value) URL.revokeObjectURL(previewDataUrl.value);
+    previewDataUrl.value = '';
     autoCopyAttempted = false;
     copySuccess.value = false;
     copyNotice.value = '';
@@ -463,6 +469,7 @@ watch(
         options.themeId = resolved.id;
       }
       await nextTick();
+      preferencesReady = true;
       triggerRender();
     }
   }
@@ -606,7 +613,6 @@ watch(
                 isExtracting ||
                 isRendering ||
                 isDownloading ||
-                isCopying ||
                 !!renderError
               "
               @click="handleDownload"

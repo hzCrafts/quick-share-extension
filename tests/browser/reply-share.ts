@@ -1,3 +1,4 @@
+import { BUILTIN_THEMES } from '@/types/theme';
 import { createApp, nextTick } from 'vue';
 import App from '@/entrypoints/content/App.vue';
 import { XAdapter } from '@/adapters/x.adapter';
@@ -8,7 +9,7 @@ import '@/assets/style.css';
 // Only browser boundaries are faked: saved preferences, clipboard destination,
 // and deterministic media. Adapter, App, modal, card and PNG exporter are real.
 const picture = 'data:image/svg+xml;base64,' + btoa('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#a8b8c8"/><text x="40" y="200" font-size="30">Comment attachment</text></svg>');
-const themes = ['raycast-dark', 'liquid-glass', 'craft-editorial'];
+const themes = Object.keys(BUILTIN_THEMES);
 const rootUrl = '/landiantech/status/2119727913243414747';
 const commentUrl = 'https://x.com/china_TCL/status/2119765663921459555';
 const report = { cases: [] as { name: string; theme: string; checkpoints: string[] }[], failures: [] as string[] };
@@ -46,6 +47,18 @@ const parent = `<article data-testid="tweet" id="intermediate">
   <div data-testid="tweetText">Intermediate reply</div>
   <a href="/parent/status/2119765663921459000"><time datetime="2026-11-09T12:00:00Z">Earlier</time></a><div role="group"></div></article>`;
 const cases = [
+  {
+    name: 'reply-without-action-group',
+    html: () => plainRoot() + QUOTED_ROOT_COMMENT
+      .replaceAll('article', 'div')
+      .replace('<div role="group"></div>', `<div data-testid="tweetPhoto"><div role="group"></div></div>
+        <div class="reply-actions" style="display:flex">
+          <div><button data-testid="reply"></button></div>
+          <div><button data-testid="unretweet"></button></div>
+          <div><button data-testid="unlike"></button></div>
+        </div>`),
+    root: true,
+  },
   { name: 'timeline-connected-quote', html: () => TIMELINE_PARENT + TIMELINE_REPLY, root: true, url: '/home', target: '#timeline-reply' },
   { name: 'direct-reply-connected-quote', html: () => TIMELINE_PARENT + TIMELINE_REPLY, root: true, url: SAM_REPLY_PATH, target: '#timeline-reply' },
   { name: 'timeline-misaligned-line', html: () => TIMELINE_PARENT + TIMELINE_REPLY.replace('margin-left:19px', 'margin-left:70px'), root: false, url: '/home', target: '#timeline-reply' },
@@ -82,6 +95,10 @@ async function scenario(test: typeof cases[number]) {
     await nextTick();
     const button = source.querySelector<HTMLButtonElement>(`${test.target || '#quoted-root-comment'} .quick-share-x-wrapper button`);
     assert(button, 'share button was not injected');
+    if (test.name === 'reply-without-action-group') {
+      assert(button!.closest('.reply-actions') && button!.getBoundingClientRect().width > 0, 'reply button misplaced or hidden');
+      assert(source.querySelectorAll('.quick-share-x-wrapper').length === 2, 'expected one share button per post');
+    }
     button!.click();
     await until(() => delivered, 'share button did not deliver extracted data');
     assert(!!delivered!.contextThread?.rootPost === (test.root || !!test.secondary), 'wrong root in adapter callback');

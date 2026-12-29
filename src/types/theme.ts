@@ -1,7 +1,8 @@
 export type BuiltinCardThemeId =
   | 'raycast-dark'
   | 'liquid-glass'
-  | 'craft-editorial';
+  | 'craft-editorial'
+  | 'cloud-radio';
 
 export type CardThemeId = BuiltinCardThemeId | (string & {});
 
@@ -111,7 +112,7 @@ export interface CardRenderOptions {
 }
 
 /**
- * 三款精选预设主题
+ * 精选预设主题
  */
 export const BUILTIN_THEMES: Record<BuiltinCardThemeId, QuickShareTheme> = {
   // 1. Raycast Wrapped：深黑面板、琥珀边缘光与精细分隔线
@@ -222,6 +223,31 @@ export const BUILTIN_THEMES: Record<BuiltinCardThemeId, QuickShareTheme> = {
       codeBlock: { background: '#eeebe4', color: '#37352f', border: '1px solid #ded8ce', borderRadius: '10px' },
       table: { borderColor: '#ded8ce', headerBg: '#eeebe4', rowEvenBg: '#f5f2ec' },
       footer: { textColor: '#827a6f', borderTop: '1px solid #dcd6ce' },
+    },
+  },
+  'cloud-radio': {
+    version: 1, id: 'cloud-radio', name: '云朵电台', author: 'QuickShare',
+    description: '像素蓝天、白云和戴着耳机的草地小伙伴',
+    previewColor: 'radial-gradient(ellipse 38% 19% at 32% 38%, #fffdf0 95%, transparent 100%), linear-gradient(165deg, #79b8fa 15%, #a6dcff 60%, #77b47b 61%, #629b57)',
+    ambient: {
+      isDark: false,
+      outerBackground: 'linear-gradient(#77b8fa, #a5d9fc 190px, #bce7ff), #a5d9fc',
+    },
+    card: {
+      background: '#fffdf2',
+      border: '2px solid #354a50',
+      shadow: '0 3px 0 #aacfc7, 0 5px 0 #354a50, 0 8px 0 #28454424',
+      innerGlow: 'none',
+    },
+    typography: {
+      fontFamily: "ui-rounded, 'Hiragino Maru Gothic ProN', 'PingFang SC', 'Microsoft YaHei', sans-serif",
+      textPrimary: '#253c42', textSecondary: '#526f74', textMuted: '#627b80',
+    },
+    components: {
+      promptCard: { background: '#e7f4ec', border: '1px solid #b8d5cc', borderRadius: '14px', headerColor: '#357662' },
+      quoteBlock: { background: '#e7f4ec', borderColor: '#7bb08b', borderRadius: '0 10px 10px 0' },
+      codeBlock: { background: '#eff5ef', color: '#253c42', border: '1px solid #bcd3c5', borderRadius: '10px' },
+      table: { borderColor: '#bdd5c8', headerBg: '#e1f0e7', rowEvenBg: '#f4f6eb' },
     },
   },
 };
