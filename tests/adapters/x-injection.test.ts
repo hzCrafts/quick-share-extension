@@ -76,3 +76,91 @@ describe('X share button placement', () => {
     await vi.waitFor(() => expect(row.querySelector(button)).toBeTruthy());
   });
 });
+
+// X's engagement-action layout has neither data-testid nor <time>. The first
+// profile link contains only the avatar. The detail permalink follows the media.
+describe('X engagement-action layout', () => {
+  const row = `<div role="group" class="actions">
+    <div data-engagement-action="reply"><button></button></div>
+    <button data-engagement-action="share"></button></div>`;
+  const post = (user: string, id: string, body: string) => `<article>
+    <div data-post-avatar></div>
+    <div data-anchor-to-hovered-child>
+      <a href="/${user}"><img alt="@${user}" src="https://pbs.twimg.com/profile_images/${user}.jpg"></a>
+      <a href="/${user}"><div dir="auto">${user} News</div></a>
+      <a href="/${user}"><span dir="ltr">@${user}</span></a>
+    </div>${body}
+    <a data-base-ui-tooltip-trigger href="/${user}/status/${id}">12h</a>
+    <a href="/${user}/status/${id}/analytics">Views</a>
+    ${row}<div role="group" class="composer"></div></article>`;
+  const id = '2137416486650343916';
+  it('finds the common action row when share is grouped with bookmark and no role is present', async () => {
+    document.body.innerHTML = post('reader', id, '').replace(row, `<div class="actions">
+      <div data-engagement-action="reply"></div>
+      <div><button data-engagement-action="bookmark"></button><button id="share"></button></div>
+    </div>`);
+    adapter.start(() => {});
+    expect(document.querySelector(button)).toBeNull();
+    document.querySelector('#share')!.setAttribute('data-engagement-action', 'share');
+    await vi.waitFor(() => expect(document.querySelector('.actions > ' + button)).toBeTruthy());
+  });
+
+  it('keeps the new Article reader body separate from its byline, styles and cover', async () => {
+    document.body.innerHTML = post('writer', id, `<section>
+      <a data-article-part="cover"><img src="https://pbs.twimg.com/media/cover"></a>
+      <h1 data-article-part="title">Title</h1><div data-article-part="byline">Byline</div>
+      <div data-article-part="body"><style>p { margin:0 }</style>
+        <div data-article-body-html><p>Start</p><img src="https://pbs.twimg.com/media/inline"><p>End</p></div>
+      </div></section>`);
+    const root = document.querySelector('article')!;
+    expect(adapter.getContentRootFromEntity(root)).toBe(root.querySelector('[data-article-body-html]'));
+    const excerpt = await adapter.extract(root, { selectedText: 'End' });
+    expect(excerpt?.article).toEqual({ title: 'Title', coverUrl: 'https://pbs.twimg.com/media/cover?name=large' });
+    const full = await adapter.extract(root);
+    expect(full?.contentHtml).toMatch(/cover.*Title.*Start.*inline.*End/);
+    expect(full?.contentHtml).not.toMatch(/Byline|<style/);
+    expect(full?.media).toBeUndefined();
+  });
+
+  it('shares the translated post, photos and reply with their own identities and context', async () => {
+    vi.stubGlobal('location', new URL('https://x.com/news/status/' + id));
+    document.body.innerHTML = post('news', id, `
+      <div dir="auto" lang="en"><span>First line\nSecond line<font lang="zh-CN">译文</font></span></div>
+      <div role="group">${[1, 2].map(n => `<a data-engagement-action="media" href="/news/status/${id}/photo/${n}"><img src="https://pbs.twimg.com/media/${n}.jpg"></a>`).join('')}</div>`)
+      + post('reader', '2137425039871934928', '<div dir="auto" lang="en">Reply</div>');
+    const share = vi.fn();
+    adapter.start(share);
+    expect(document.querySelectorAll('.actions ' + button)).toHaveLength(2);
+    expect(document.querySelectorAll(button)).toHaveLength(2);
+    const root = document.querySelector('article')!;
+    expect(adapter.findEntityFromNode(root.querySelector('font')!)).toBe(root);
+    expect(adapter.getContentRootFromEntity(root)).toBe(root.querySelector('div[lang]'));
+    document.querySelectorAll<HTMLButtonElement>(button).forEach(btn => btn.click());
+    const [main, reply] = await Promise.all(share.mock.calls.map(([value]) => value));
+    expect(main.author).toEqual({ name: 'news News', handle: '@news', avatarUrl: 'https://pbs.twimg.com/profile_images/news.jpg' });
+    expect(main.createdAt).toBe('2026-12-28T05:12:56.352Z');
+    expect(main.contentHtml).toMatch(/First line<br[^>]*>Second line.*译文/);
+    expect(main.media).toHaveLength(2);
+    expect(reply.url).toBe('https://x.com/reader/status/2137425039871934928');
+    expect(reply.contextThread?.rootPost?.url).toBe('https://x.com/news/status/' + id);
+  });
+
+  it('keeps embedded articles out of the outer post and waits for its own share control', async () => {
+    const quote = `<div data-slot="embedded-tweet-frame" role="link" tabindex="0">
+      <a href="/original/status/123"></a><article><div data-anchor-to-hovered-child>
+      <div dir="auto">Original</div><span dir="ltr">@original</span></div>
+      <div lang="en" dir="auto">Quoted text</div><div role="group"></div></article></div>`;
+    document.body.innerHTML = post('news', id, quote).replace(row, '');
+    adapter.start(() => {});
+    expect(document.querySelector(button)).toBeNull();
+    const root = document.querySelector('article')!;
+    root.insertAdjacentHTML('beforeend', row);
+    await vi.waitFor(() => expect(root.querySelector('.actions ' + button)).toBeTruthy());
+    expect(document.querySelectorAll(button)).toHaveLength(1);
+    const data = await adapter.extract(root);
+    expect(data?.url).toBe('https://x.com/news/status/' + id);
+    expect(data?.contentHtml).toBeUndefined();
+    expect(data?.quoteHtml).toContain('@original');
+    expect(data?.quoteHtml).toContain('Quoted text');
+  });
+});

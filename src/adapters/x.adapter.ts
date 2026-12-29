@@ -7,12 +7,16 @@ import { sanitizeHtmlForCard } from '@/utils/exporter';
 // Keep injection, excerpts and reply lookup on the same post boundary.
 const TWEET_SELECTOR = [
   '[data-testid="tweet"]',
+  'article:has([data-engagement-action="share"]):has([data-post-avatar], [data-anchor-to-hovered-child])',
   'article:has([data-testid="User-Name"]):has(a[href*="/status/"] time):not(:has([data-testid="tweet"]))',
 ].join(', ');
+const AUTHOR = '[data-testid="User-Name"], [data-anchor-to-hovered-child]';
+const TEXT = 'div[data-testid="tweetText"], div[lang][dir="auto"]';
+const ARTICLE_BODY = '[data-testid="twitterArticleRichTextView"], [data-article-body-html]';
 const ACTION_GROUP = '[role="group"], [role="toolbar"]';
 const NON_ACTION_AREA = [
   '[data-testid="quoteTweet"]', '[data-testid="tweetPhoto"]', '[data-testid="videoPlayer"]',
-  '[role="link"][tabindex="0"]', '[aria-hidden="true"]', '[hidden]',
+  '[data-slot="embedded-tweet-frame"]', '[role="link"][tabindex="0"]', '[aria-hidden="true"]', '[hidden]',
 ].join(', ');
 const LINK_CARD_SELECTOR = '[data-testid="card.wrapper"], [data-testid="card.layoutLarge.detail"], [data-testid="card.layoutSmall.detail"], [data-testid="linkCard"]';
 
@@ -40,7 +44,7 @@ export class XAdapter extends BaseAdapter {
     this.observer.observe(document.body, {
       childList: true,
       subtree: true,
-      attributeFilter: ['role', 'data-testid', 'hidden', 'aria-hidden'],
+      attributeFilter: ['role', 'data-testid', 'data-engagement-action', 'data-anchor-to-hovered-child', 'hidden', 'aria-hidden'],
     });
     this.scanAndInject();
   }
@@ -69,19 +73,23 @@ export class XAdapter extends BaseAdapter {
    * 获取 X 推文的正文根容器
    */
   getContentRootFromEntity(entity: HTMLElement): HTMLElement | null {
-    return this.getArticleView(entity)?.querySelector<HTMLElement>('[data-testid="twitterArticleRichTextView"]')
-      || entity.querySelector<HTMLElement>('div[data-testid="tweetText"]') || entity;
+    return this.getArticleView(entity)?.querySelector<HTMLElement>(ARTICLE_BODY)
+      || entity.querySelector<HTMLElement>(TEXT) || entity;
   }
 
   private getArticleView(entity: HTMLElement): HTMLElement | undefined {
     const quote = this.findQuoteElement(entity);
+    const title = entity.querySelector<HTMLElement>('[data-article-part="title"]');
+    if (title && !quote?.contains(title) && title.parentElement?.querySelector('[data-article-body-html]')) {
+      return title.parentElement;
+    }
     return Array.from(entity.querySelectorAll<HTMLElement>('[data-testid="twitterArticleReadView"]'))
       .find(view => !quote?.contains(view) && !!view.querySelector('[data-testid="twitterArticleRichTextView"]'));
   }
 
   private extractArticleHeader(entity: HTMLElement): PostData['article'] {
     const view = this.getArticleView(entity);
-    const titleEl = view?.querySelector<HTMLElement>('[data-testid="twitter-article-title"]');
+    const titleEl = view?.querySelector<HTMLElement>('[data-testid="twitter-article-title"], [data-article-part="title"]');
     const title = titleEl?.textContent?.trim();
     if (!view || !titleEl || !title) return;
     // Only a header image before the title is a cover. Never substitute an
@@ -129,6 +137,19 @@ export class XAdapter extends BaseAdapter {
       const excluded = el.closest(NON_ACTION_AREA);
       return (!excluded || excluded === tweet || !tweet.contains(excluded)) && el.closest(TWEET_SELECTOR) === tweet;
     };
+
+    // X's new action bar has no test IDs. Never guess from a carousel or
+    // the reply composer while the native controls are still loading.
+    const shares = tweet.querySelectorAll<HTMLElement>('[data-engagement-action="share"]');
+    if (shares.length) {
+      const share = Array.from(shares).find(belongsToPost);
+      // Some reply rows have no group role. The first wrapper only holds
+      // bookmark + share, so walk up to the row containing reply as well.
+      for (let row = share?.parentElement; row && row !== tweet; row = row.parentElement) {
+        if (row.matches(ACTION_GROUP) || row.querySelector('[data-engagement-action="reply"]')) return row;
+      }
+      return null;
+    }
 
     // Prefer the native controls. A media carousel can be the first "group",
     // and the actual action row may have no group role at all.
@@ -232,27 +253,7 @@ export class XAdapter extends BaseAdapter {
     if (!tweet) return null;
 
     try {
-      // 提取作者信息
-      const userNameEl = tweet.querySelector('div[data-testid="User-Name"]');
-      let name = 'Unknown';
-      let handle = '';
-      if (userNameEl) {
-        const links = userNameEl.querySelectorAll('a');
-        if (links.length > 0) {
-          name = links[0]?.textContent?.trim() || 'Unknown';
-          const handleCandidate = links[1]?.textContent?.trim() || links[0]?.getAttribute('href')?.replace('/', '@') || '';
-          handle = handleCandidate.startsWith('@') ? handleCandidate : `@${handleCandidate}`;
-        } else {
-          const parts = userNameEl.textContent?.split('@') || [];
-          name = parts[0]?.trim() || 'Unknown';
-          if (parts[1]) {
-            handle = '@' + parts[1].split('·')[0]?.trim();
-          }
-        }
-      }
-
-      const avatarEl = tweet.querySelector<HTMLImageElement>('div[data-testid="Tweet-User-Avatar"] img');
-      const avatarUrl = avatarEl?.getAttribute('src') || avatarEl?.src;
+      const author = this.readAuthor(tweet);
 
       // 提取时间与原文链接并清洗
       const timeEl = this.getOwnTimestamp(tweet);
@@ -272,6 +273,8 @@ export class XAdapter extends BaseAdapter {
       let excerptAfterHtml: string | undefined = undefined;
       const isExcerpt = Boolean(selection);
 
+      const articleView = this.getArticleView(tweet);
+      const articleBody = articleView?.querySelector<HTMLElement>('[data-article-body-html]');
       if (selection) {
         // 划选引述模式：保留富文本结构并提取前后上下文
         content = selection.selectedText.trim();
@@ -292,11 +295,20 @@ export class XAdapter extends BaseAdapter {
           this.convertNewlinesToBr(afterTemp);
           excerptAfterHtml = sanitizeHtmlForCard(afterTemp.innerHTML);
         }
+      } else if (articleView && articleBody) {
+        // Keep the new reader's images inline. The byline is already in the
+        // card header and the body wrapper also contains X's stylesheet.
+        const article = document.createElement('div');
+        for (const part of articleView.querySelectorAll('[data-article-part="cover"] img, [data-article-part="title"], [data-article-body-html]')) {
+          article.appendChild(part.cloneNode(true));
+        }
+        contentHtml = sanitizeHtmlForCard(article.innerHTML);
+        content = article.textContent?.trim() || '';
       } else {
         // When the outer post has media but no text, the first tweetText
         // belongs to the quote. Render it only inside its native frame.
         const quoteData = this.extractQuoteTweet(tweet);
-        const tweetTextEl = Array.from(tweet.querySelectorAll<HTMLElement>('div[data-testid="tweetText"]'))
+        const tweetTextEl = Array.from(tweet.querySelectorAll<HTMLElement>(TEXT))
           .find(el => !quoteData?.element.contains(el));
         if (tweetTextEl) {
           const clone = tweetTextEl.cloneNode(true) as HTMLElement;
@@ -361,7 +373,7 @@ export class XAdapter extends BaseAdapter {
 
       // 2. 提取当前推文自身的独立配图与视频（严格排除 Quote Tweet 原帖内的图片/视频）
       let mediaList: PostMedia[] | undefined = undefined;
-      if (!selection) {
+      if (!selection && !articleBody) {
         const list = this.extractMedia(tweet, quoteElement || undefined);
 
         if (list.length > 0) mediaList = list;
@@ -376,13 +388,9 @@ export class XAdapter extends BaseAdapter {
       return {
         id: cleanUrl,
         platform: 'x',
-        createdAt: timeEl?.getAttribute('datetime') || undefined,
+        createdAt: timeEl?.getAttribute('datetime') || this.statusDate(timeParentLink),
         url: cleanUrl,
-        author: {
-          name,
-          handle,
-          avatarUrl,
-        },
+        author,
         content,
         contentHtml,
         quoteHtml,
@@ -422,19 +430,24 @@ export class XAdapter extends BaseAdapter {
    * 提取推文的作者 Handle (如 "@username")
    */
   extractAuthorHandle(tweet: HTMLElement): string {
-    const userNameEl = tweet.querySelector('div[data-testid="User-Name"]');
-    if (userNameEl) {
-      const links = userNameEl.querySelectorAll('a');
-      if (links.length > 0) {
-        const handleCandidate = links[1]?.textContent?.trim() || links[0]?.getAttribute('href')?.replace('/', '@') || '';
-        return handleCandidate.startsWith('@') ? handleCandidate : `@${handleCandidate}`;
-      }
-      const parts = userNameEl.textContent?.split('@') || [];
-      if (parts[1]) {
-        return '@' + parts[1].split('·')[0]?.trim();
-      }
-    }
-    return '';
+    return this.readAuthor(tweet).handle || '';
+  }
+
+  private readAuthor(root: HTMLElement, fallback = 'Unknown'): PostData['author'] {
+    const header = root.querySelector(AUTHOR);
+    // The new layout starts with an image-only link. Embedded posts use
+    // plain name and handle elements instead of links.
+    const links = Array.from(header?.querySelectorAll('a') ?? []).filter(a => a.textContent?.trim());
+    const parts = header?.textContent?.split('@') ?? [];
+    const name = links[0]?.textContent?.trim() || header?.querySelector('[dir="auto"]')?.textContent?.trim()
+      || parts[0]?.trim() || fallback;
+    const handle = links.slice(1).find(a => a.textContent?.trim().startsWith('@'))?.textContent?.trim()
+      || header?.querySelector('span[dir="ltr"]')?.textContent?.trim().match(/^@\w+/)?.[0]
+      || links[0]?.getAttribute('href')?.replace(/^\//, '@')
+      || (parts[1] ? '@' + parts[1].split('·')[0]?.trim() : '');
+    const avatar = header?.querySelector<HTMLImageElement>('img[alt^="@"], img[src*="profile_images"]')
+      || root.querySelector<HTMLImageElement>('[data-testid="Tweet-User-Avatar"] img, img[src*="profile_images"]');
+    return { name, handle, avatarUrl: avatar?.getAttribute('src') || avatar?.src };
   }
 
   /**
@@ -442,12 +455,12 @@ export class XAdapter extends BaseAdapter {
    */
   extractRepliedHandles(tweet: HTMLElement): string[] {
     const handles: string[] = [];
-    const userNameEl = tweet.querySelector('div[data-testid="User-Name"]');
+    const userNameEl = tweet.querySelector(AUTHOR);
 
     // 1. 扫描推文内所有用户链接 (排除操作栏和头像)
     const allLinks = Array.from(tweet.querySelectorAll<HTMLAnchorElement>('a[href^="/"]'));
     for (const a of allLinks) {
-      if (a.closest('[data-testid="tweetText"], [data-testid="quoteTweet"], [role="link"][tabindex="0"]')) continue;
+      if (a.closest(`${TEXT}, [data-testid="quoteTweet"], [role="link"][tabindex="0"]`)) continue;
       if (a.closest('div[role="group"]') || a.closest('div[data-testid="Tweet-User-Avatar"]')) continue;
       if (userNameEl && userNameEl.contains(a)) continue;
 
@@ -473,7 +486,7 @@ export class XAdapter extends BaseAdapter {
    * 检查推文节点是否存在垂直 Thread 连接线 (视觉连线)
    */
   hasThreadConnector(tweet: HTMLElement, position: 'top' | 'bottom'): boolean {
-    const avatar = tweet.querySelector<HTMLElement>('div[data-testid="Tweet-User-Avatar"]');
+    const avatar = tweet.querySelector<HTMLElement>('div[data-testid="Tweet-User-Avatar"], [data-post-avatar]');
     const avatarCol = avatar?.parentElement;
     if (!avatarCol || !avatar) return false;
 
@@ -671,14 +684,14 @@ export class XAdapter extends BaseAdapter {
   private findQuoteElement(tweet: HTMLElement): HTMLElement | null {
     // 寻找推文容器内部的引用推文块 (role="link" 且内部含有 User-Name 或 tweetText，或者是旧版 data-testid="quoteTweet")
     const candidates = tweet.querySelectorAll<HTMLElement>(
-      'div[role="link"], div[data-testid="quoteTweet"], [role="link"][tabindex="0"]'
+      '[data-slot="embedded-tweet-frame"], div[role="link"], div[data-testid="quoteTweet"], [role="link"][tabindex="0"]'
     );
     let quoteEl: HTMLElement | null = null;
     for (const el of candidates) {
       if (el === tweet) continue;
       // 排除操作栏内的链接、用户头像链接、时间链接等非 Quote 卡片
       if (el.closest('div[role="group"]') || el.closest('div[data-testid="User-Name"]')) continue;
-      if (el.querySelector('[data-testid="User-Name"], [data-testid="Tweet-User-Avatar"], [data-testid="tweetText"]')) {
+      if (el.matches('[data-slot="embedded-tweet-frame"]') || el.querySelector('[data-testid="User-Name"], [data-testid="Tweet-User-Avatar"], [data-testid="tweetText"]')) {
         quoteEl = el;
         break;
       }
@@ -686,52 +699,37 @@ export class XAdapter extends BaseAdapter {
     return quoteEl;
   }
 
-  private getOwnTimestamp(tweet: HTMLElement): HTMLTimeElement | undefined {
+  private getOwnTimestamp(tweet: HTMLElement): HTMLElement | undefined {
     const quote = this.findQuoteElement(tweet);
-    return Array.from(tweet.querySelectorAll('time')).find(time =>
-      !quote?.contains(time) && time.closest(TWEET_SELECTOR) === tweet
+    const own = (el: HTMLElement) => !quote?.contains(el) && el.closest(TWEET_SELECTOR) === tweet;
+    const time = Array.from(tweet.querySelectorAll('time')).find(own);
+    if (time) return time;
+    // Detail timestamps follow the photos and quoted status. Exclude their
+    // links, analytics and links in the body even when they precede the date.
+    return Array.from(tweet.querySelectorAll<HTMLAnchorElement>('a[href*="/status/"]')).find(a =>
+      /^\/[^/]+\/status\/\d+\/?$/.test(a.pathname) && !a.closest(`${TEXT}, ${ARTICLE_BODY}`) && own(a)
     );
+  }
+
+  private statusDate(link?: HTMLAnchorElement | null): string | undefined {
+    // X now shows relative labels without <time>. Modern Snowflake IDs
+    // encode the exact publication millisecond above the low 22 bits.
+    const id = link?.pathname.match(/\/status\/(\d{18,19})\/?$/)?.[1];
+    return id ? new Date(Number(BigInt(id) >> BigInt(22)) + 1288834974657).toISOString() : undefined;
   }
 
   private extractQuoteTweet(tweet: HTMLElement): { html: string; text: string; element: HTMLElement } | null {
     const quoteEl = this.findQuoteElement(tweet);
     if (!quoteEl) return null;
 
-    // 1. 提取原作者头像
-    const avatarEl = quoteEl.querySelector<HTMLImageElement>(
-      'div[data-testid="Tweet-User-Avatar"] img, img[src*="profile_images"]'
-    );
-    const avatarUrl = avatarEl?.getAttribute('src') || avatarEl?.src || '';
-
-    // 2. 提取原作者名称、Handle、时间
-    let quoteAuthorName = '原帖作者';
-    let quoteHandle = '';
-    let quoteTime = '';
-    const userNameEl = quoteEl.querySelector('[data-testid="User-Name"]');
-    if (userNameEl) {
-      const timeEl = userNameEl.querySelector('time');
-      if (timeEl) {
-        quoteTime = `· ${timeEl.textContent?.trim() || ''}`;
-      }
-      const links = userNameEl.querySelectorAll('a');
-      if (links.length > 0) {
-        quoteAuthorName = links[0]?.textContent?.trim() || '原帖作者';
-        const h = links[1]?.textContent?.trim() || links[0]?.getAttribute('href')?.replace('/', '@') || '';
-        quoteHandle = h.startsWith('@') ? h : `@${h}`;
-      } else {
-        const fullText = userNameEl.textContent || '';
-        const parts = fullText.split('@');
-        quoteAuthorName = parts[0]?.trim() || '原帖作者';
-        if (parts[1]) {
-          quoteHandle = '@' + parts[1].split('·')[0]?.trim();
-        }
-      }
-    }
+    const { name: quoteAuthorName, handle: quoteHandle, avatarUrl } = this.readAuthor(quoteEl, '原帖作者');
+    const time = quoteEl.querySelector('time, span[data-base-ui-tooltip-trigger]')?.textContent?.trim();
+    const quoteTime = time ? `· ${time}` : '';
 
     // 3. 提取原帖正文
     let quoteTextHtml = '';
     let quoteRawText = '';
-    const tweetTextEl = quoteEl.querySelector<HTMLElement>('div[data-testid="tweetText"]');
+    const tweetTextEl = quoteEl.querySelector<HTMLElement>(TEXT);
     if (tweetTextEl) {
       const clone = tweetTextEl.cloneNode(true) as HTMLElement;
       // 转换链接
@@ -834,7 +832,7 @@ export class XAdapter extends BaseAdapter {
           displayAspectRatio: this.getMediaFrameRatio(node, root) });
       } else {
         // Quoted attachments must be explicitly marked; a link preview is not a photo.
-        if (excludeLinkCards && !node.closest('[data-testid="tweetPhoto"]')) continue;
+        if (excludeLinkCards && !node.closest('[data-testid="tweetPhoto"], [data-engagement-action="media"]')) continue;
         // Video placeholders can be siblings of the player within tweetPhoto.
         if (node.closest(videoSelector) || node.closest('[data-testid="tweetPhoto"]')?.querySelector(videoSelector)) continue;
         const img = node as HTMLImageElement;
